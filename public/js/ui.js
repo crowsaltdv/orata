@@ -208,45 +208,56 @@ export function ModalHost() {
 }
 
 /* ------------------------------------------------------------------ context menu */
+// Every menu stays inside the window: it opens where it was asked for, moves in when it would leave the window, and scrolls when it is taller than the
+// window (a small screen, a long list of roles). A submenu is a menu of its own beside its item — on the other side, or moved up, when there is no room.
 export function ContextMenu() {
   const ctx = useSel((s) => s.ctx);
-  const ref = useRef(null); const [pos, setPos] = useState(null); const [sub, setSub] = useState(null);
+  const ref = useRef(null); const subRef = useRef(null); const [pos, setPos] = useState(null); const [sub, setSub] = useState(null); const [subPos, setSubPos] = useState(null);
   useLayoutEffect(() => {
     if (!ctx || !ref.current) { setPos(null); return; }
-    const r = ref.current.getBoundingClientRect(); const pad = 8;
+    const w = ref.current.offsetWidth; const h = ref.current.offsetHeight; const pad = 8;   // (layout size: the pop-in animation's scale would make it look smaller than it is)
     let x = ctx.x; let y = ctx.y;
-    if (x + r.width > innerWidth - pad) x = Math.max(pad, ctx.x - r.width);
-    if (y + r.height > innerHeight - pad) y = Math.max(pad, innerHeight - r.height - pad);
+    if (x + w > innerWidth - pad) x = Math.max(pad, ctx.x - w);
+    if (y + h > innerHeight - pad) y = Math.max(pad, innerHeight - h - pad);
     setPos({ x, y, ox: ctx.x > x ? 'right' : 'left', oy: ctx.y > y ? 'bottom' : 'top' }); setSub(null);
   }, [ctx?.id]);
+  useLayoutEffect(() => {
+    if (!sub || !subRef.current) { setSubPos(null); return; }
+    const w = subRef.current.offsetWidth; const h = subRef.current.offsetHeight; const a = sub.rect; const pad = 8;
+    let x = a.right - 4; if (x + w > innerWidth - pad) x = a.left - w + 4;
+    setSubPos({ x: clamp(x, pad, Math.max(pad, innerWidth - w - pad)), y: clamp(a.top - 6, pad, Math.max(pad, innerHeight - h - pad)) });
+  }, [sub]);
   useEffect(() => {
     if (!ctx) return undefined;
     const close = () => closeContext();
     const key = (e) => { if (e.key === 'Escape') close(); };
     const dismissPtr = (e) => { if (!e.target.closest?.('.ctx-menu')) close(); };
-    window.addEventListener('keydown', key); window.addEventListener('blur', close); window.addEventListener('wheel', close, { passive: true });
+    const wheel = (e) => { if (!e.target.closest?.('.ctx-menu')) close(); };   // (scrolling a long menu keeps it open)
+    window.addEventListener('keydown', key); window.addEventListener('blur', close); window.addEventListener('wheel', wheel, { passive: true });
     document.addEventListener('pointerdown', dismissPtr, true);
-    return () => { window.removeEventListener('keydown', key); window.removeEventListener('blur', close); window.removeEventListener('wheel', close); document.removeEventListener('pointerdown', dismissPtr, true); };
+    return () => { window.removeEventListener('keydown', key); window.removeEventListener('blur', close); window.removeEventListener('wheel', wheel); document.removeEventListener('pointerdown', dismissPtr, true); };
   }, [ctx?.id]);
   if (!ctx) return null;
-  return html`<${MenuList} key=${ctx.id} items=${ctx.items} menuRef=${ref} style=${{ left: (pos?.x ?? ctx.x) + 'px', top: (pos?.y ?? ctx.y) + 'px', visibility: pos ? 'visible' : 'hidden', transformOrigin: `${pos?.oy || 'top'} ${pos?.ox || 'left'}` }} sub=${sub} setSub=${setSub} />`;
+  const subItems = sub && ctx.items.filter(Boolean)[sub.i]?.submenu;
+  return html`<${MenuList} key=${ctx.id} items=${ctx.items} menuRef=${ref} style=${{ left: (pos?.x ?? ctx.x) + 'px', top: (pos?.y ?? ctx.y) + 'px', visibility: pos ? 'visible' : 'hidden', transformOrigin: `${pos?.oy || 'top'} ${pos?.ox || 'left'}` }} sub=${sub?.i} setSub=${setSub} onScroll=${() => setSub(null)} />
+    ${subItems ? html`<${MenuList} key=${`${ctx.id}:${sub.i}`} nested items=${subItems} menuRef=${subRef} style=${{ left: (subPos?.x ?? sub.rect.right) + 'px', top: (subPos?.y ?? sub.rect.top) + 'px', visibility: subPos ? 'visible' : 'hidden' }} />` : null}`;
 }
-function MenuList({ items, menuRef, style, sub, setSub, nested }) {
-  return html`<div class=${cx('ctx-menu', 'pop-in', nested && 'nested')} ref=${menuRef} style=${style} role="menu">
+function MenuList({ items, menuRef, style, sub, setSub, nested, onScroll }) {
+  const openSub = (e, i) => setSub?.({ i, rect: e.currentTarget.getBoundingClientRect() });
+  return html`<div class=${cx('ctx-menu', 'pop-in', nested && 'nested')} ref=${menuRef} style=${style} role="menu" onScroll=${onScroll}>
     ${items.filter(Boolean).map((it, i) => {
       if (it.type === 'sep') return html`<div class="ctx-sep"></div>`;
       if (it.type === 'label') return html`<div class="ctx-label">${it.label}</div>`;
       if (it.type === 'custom') return html`<div class="ctx-custom">${it.render()}</div>`;
       const hasSub = !!it.submenu;
-      return html`<div class="ctx-item-wrap" onMouseEnter=${() => setSub?.(hasSub ? i : null)}>
-        <button type="button" role="menuitem" class=${cx('ctx-item', it.danger && 'danger', it.disabled && 'disabled', hasSub && sub === i && 'open')} disabled=${it.disabled} onClick=${(e) => { if (hasSub) { setSub(i); return; } closeContext(); it.onClick?.(e); }}>
+      return html`<div class="ctx-item-wrap" onMouseEnter=${(e) => (hasSub ? openSub(e, i) : setSub?.(null))}>
+        <button type="button" role="menuitem" class=${cx('ctx-item', it.danger && 'danger', it.disabled && 'disabled', hasSub && sub === i && 'open')} disabled=${it.disabled} onClick=${(e) => { if (hasSub) { openSub(e, i); return; } closeContext(); it.onClick?.(e); }}>
           ${it.checked !== undefined ? html`<span class=${cx('ctx-check', it.checked && 'on')}>${it.checked ? html`<${Icon} name="check" size=${13} sw=${3} />` : null}</span>` : null}
           <span class="ctx-label-t">${it.label}</span>
           ${it.hint ? html`<span class="ctx-hint">${it.hint}</span>` : null}
           ${it.icon ? html`<${Icon} name=${it.icon} size=${16} class="ctx-ic" />` : null}
           ${hasSub ? html`<${Icon} name="chevron-right" size=${15} class="ctx-ic" />` : null}
         </button>
-        ${hasSub && sub === i ? html`<div class="ctx-sub"><${MenuList} nested items=${it.submenu} sub=${null} setSub=${null} /></div>` : null}
       </div>`;
     })}</div>`;
 }

@@ -113,6 +113,14 @@ html[data-mode="light"] .hl-k { color: #7c3aed; } html[data-mode="light"] .hl-s 
 .mention { background: rgb(var(--accent-rgb) / .22); color: var(--link); padding: 0 4px; border-radius: 5px; font-weight: 600; cursor: pointer; transition: background var(--t-fast), color var(--t-fast); display: inline-block; line-height: 1.25; }
 .mention:hover { background: rgb(var(--accent-rgb) / .5); color: #fff; }
 .mention.role { background: color-mix(in srgb, var(--mc, var(--accent)) 25%, transparent); color: var(--mc, var(--link)); cursor: default; } .mention.role:hover { background: color-mix(in srgb, var(--mc, var(--accent)) 45%, transparent); color: var(--mc, #fff); }
+.mention.role[data-role] { cursor: pointer; }
+.role-pop { width: min(300px, calc(100vw - 28px)); padding: 10px; }
+.role-pop-head { display: flex; align-items: center; gap: 8px; padding: 2px 4px 8px; border-bottom: 1px solid var(--border); margin-bottom: 6px; } .role-pop-head b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .role-pop-head small { color: var(--text-3); font-size: 12px; flex: none; }
+.role-pop-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.role-pop-list { max-height: min(340px, calc(100dvh - 120px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.role-pop-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 9px; text-align: left; } .role-pop-row:hover { background: var(--hover); } .role-pop-row.off { opacity: .55; }
+.rp-name { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .role-pop-row small { color: var(--text-3); font-size: 12px; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-pop-empty { margin: 6px 4px; color: var(--text-3); font-size: 13px; }
 .mention.everyone { background: rgb(250 176 40 / .2); color: #ffd27a; cursor: default; }
 .mention.me { background: rgb(250 176 40 / .28); color: #ffd27a; }
 .timestamp { background: var(--hover); padding: 0 5px; border-radius: 5px; }

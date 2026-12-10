@@ -242,8 +242,23 @@ function onBodyClick(e, ch) {
   const cp = e.target.closest('[data-copy]'); if (cp) { const code = cp.closest('.codeblock').querySelector('code').innerText; copyText(code).then(() => { cp.textContent = 'Copied!'; setTimeout(() => (cp.textContent = 'Copy'), 1400); }); return; }
   const um = e.target.closest('.mention[data-user]'); if (um) { openProfile(um.dataset.user, um); return; }
   const cm = e.target.closest('.mention[data-channel]'); if (cm) { const c = getChannel(cm.dataset.channel); if (c) (c.serverId ? goChannel(c.serverId, c.id) : goDm(c.id)); }
-  void ch;
+  const rm = e.target.closest('.mention[data-role]'); if (rm && ch?.serverId) openPopover(rm, 'roleMembers', { serverId: ch.serverId, roleId: rm.dataset.role }, { placement: 'bottom-start' });
 }
+
+/** Who has a role: opened by clicking an @role in a message. */
+POPOVERS.roleMembers = function RoleMembers({ serverId, roleId }) {
+  const server = useSel((s) => s.servers[serverId]); const users = useSel((s) => s.users);
+  const role = server?.roles.find((r) => r.id === roleId);
+  if (!role) return html`<div class="pop-card role-pop"><p class="role-pop-empty">${t('This role no longer exists.')}</p></div>`;
+  const list = server.members.filter((m) => m.roles?.includes(roleId) && users[m.id]).map((m) => ({ m, u: users[m.id], name: m.nick || users[m.id].displayName }))
+    .sort((a, b) => (a.u.status === 'offline') - (b.u.status === 'offline') || a.name.localeCompare(b.name));
+  return html`<div class="pop-card role-pop">
+    <div class="role-pop-head"><span class="role-pop-dot" style=${{ background: role.color || 'var(--text-3)' }}></span><b>@${role.name}</b><small>${list.length} ${list.length === 1 ? t('member') : t('members')}</small></div>
+    <div class="role-pop-list">${list.length ? list.map(({ u, name }) => html`<button type="button" key=${u.id} class=${cx('role-pop-row', u.status === 'offline' && 'off')} onClick=${(e) => openProfile(u.id, e.currentTarget)}>
+      <${Avatar} user=${u} size=${30} status=${u.status} /><span class="rp-name" style=${role.color ? { color: role.color } : null}>${name}</span><small>@${u.username}</small></button>`)
+      : html`<p class="role-pop-empty">${t('Nobody has this role yet.')}</p>`}</div>
+  </div>`;
+};
 
 export const Message = memo(function Message({ m, head, chId, editing, replyingTo, hour12, showEmbeds, compact }) {
   const ch = getChannel(chId); const sid = ch?.serverId;
@@ -290,7 +305,7 @@ export const Message = memo(function Message({ m, head, chId, editing, replyingT
       <div class="msg-body">
         ${head ? html`<div class="msg-head"><span class="msg-author" style=${color && !b ? { color } : null} role="button" tabindex="0" onClick=${open}><${UserName} user=${who} text=${name} /></span>${b ? html`<span class="bot-tag discord-tag">DISCORD</span>` : html`${author?.tag ? html`<${ServerTag} tag=${author.tag} />` : null}${author?.bot ? html`<span class="bot-tag">APP</span>` : null}`}${timeEl}</div>` : null}
         ${editing ? html`<${InlineEditor} m=${m} ch=${ch} onDone=${() => set({ editing: null })} />`
-          : htmlContent ? html`<div class=${cx('msg-content', jumbo && 'jumbo')} onClick=${(e) => onBodyClick(e, ch)} dangerouslySetInnerHTML=${{ __html: htmlContent }}></div>` : null}
+          : htmlContent ? html`<div class=${cx('msg-content', jumbo && 'jumbo')} onClick=${(e) => onBodyClick(e, ch)} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target.closest('.mention[role="button"]')) onBodyClick(e, ch); }} dangerouslySetInnerHTML=${{ __html: htmlContent }}></div>` : null}
         ${m.editedAt && !editing ? html`<span class="edited" data-tip=${formatFull(m.editedAt)}>(${t('edited')})</span>` : null}
         ${m.forward ? html`<${Forwarded} f=${m.forward} onImage=${(a) => set({ lightbox: { items: [a], index: 0 } })} />` : null}
         ${m.gif ? html`<${GifMedia} g=${m.gif} onImage=${(a) => set({ lightbox: { items: [a], index: 0 } })} />` : null}

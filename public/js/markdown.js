@@ -72,7 +72,7 @@ export function renderMarkdown(src, opts = {}) {
     t = t.replace(/&lt;@!?(\d{6,20})&gt;/g, (_, id) => put(`<span class="mention${id === state.me?.id ? ' me' : ''}" data-user="${id}" role="button" tabindex="0">@${esc(nameOf(id, serverId))}</span>`));
     t = t.replace(/&lt;@&amp;(\d{6,20})&gt;/g, (_, id) => {
       const role = state.servers[serverId]?.roles.find((r) => r.id === id);
-      const c = role?.color; return put(`<span class="mention role" ${c ? `style="--mc:${c}"` : ''}>@${esc(role?.name || 'deleted-role')}</span>`);
+      const c = role?.color; return put(`<span class="mention role" ${c ? `style="--mc:${c}"` : ''}${role ? ` data-role="${id}" role="button" tabindex="0"` : ''}>@${esc(role?.name || 'deleted-role')}</span>`);
     });
     t = t.replace(/&lt;#(\d{6,20})&gt;/g, (_, id) => { const ch = getChannel(id); return put(ch ? `<span class="mention channel" data-channel="${id}" data-server="${ch.serverId || ''}" role="button" tabindex="0">${ch.type === 'voice' ? '🔊' : ch.type === 'stage' ? '🎙️' : '#'}${esc(ch.name)}</span>` : '<span class="mention">#deleted-channel</span>'); });
     // custom emoji: the message carries their pictures (so people outside the server see them too)
