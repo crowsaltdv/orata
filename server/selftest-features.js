@@ -57,6 +57,7 @@ const trFake = http.createServer((req, res) => {
   let raw = ''; req.on('data', (d) => { raw += d; }); req.on('end', () => {
     const u = new URL(req.url, 'http://x'); const body = raw ? JSON.parse(raw) : null; trLog.push({ path: u.pathname, q: u.searchParams.get('q'), pair: u.searchParams.get('langpair'), params: [...u.searchParams.keys()], body, auth: req.headers.authorization, headers: Object.keys(req.headers) });
     const send = (o, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (u.pathname === '/db/models.json') { const f = (n) => ({ path: `models/es-en/v1/exported/${n}.gz` }); return send({ models: { 'es-en': [{ architecture: 'tiny', releaseStatus: 'Release', files: { model: f('model.bin'), lexicalShortlist: f('lex.bin'), vocab: f('vocab.spm') } }] } }); }
     if (u.pathname === '/get') {
       if (trMode === 'quota') return send({ responseData: { translatedText: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY.' }, quotaFinished: true, responseStatus: 429 });
       if (u.searchParams.get('q').includes('roto')) return send({ responseData: { translatedText: '' }, responseStatus: 500 });
@@ -73,7 +74,7 @@ function startServer(extra = {}) {
   child = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], {
     env: { ...process.env, PORT: String(PORT), ORATE_DATA: data, HOST: '127.0.0.1', DISCORD_BOT_TOKEN: '', SMTP_HOST: '', REQUIRE_EMAIL_VERIFICATION: '', DATABASE_URL: '', KLIPY_API_KEY: '',
       MUSIC: '', MUSIC_HELPER: JSON.stringify([process.execPath, HELPER]), FAKE_MUSIC_LOG: HELPER_LOG,
-      TRANSLATE: '', DEEPL_API_KEY: '', LIBRETRANSLATE_URL: '', LIBRETRANSLATE_KEY: '', MYMEMORY_EMAIL: '', MYMEMORY_URL: `http://127.0.0.1:${trFake.address()?.port}`,
+      TRANSLATE: '', DEEPL_API_KEY: '', LIBRETRANSLATE_URL: '', LIBRETRANSLATE_KEY: '', MYMEMORY_EMAIL: '', MYMEMORY_URL: `http://127.0.0.1:${trFake.address()?.port}`, TRANSLATE_MODELS_URL: `http://127.0.0.1:${trFake.address()?.port}`, TRANSLATE_ENGINE: '',
       WATCH: '', WATCH_CLIENT, FAKE_WATCH_LOG: WATCH_LOG, GUESS_PAGE_URL: `http://127.0.0.1:${ytPages.address()?.port}/watch?v=`, ...extra },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -436,7 +437,9 @@ async function main() {
   console.log('\nTranslating');
   await stopServer(); startServer(); await ready();
   const tr = (body, token = A3) => api('POST', '/translate', token, body);
-  r = await api('GET', '/config'); ok(r.body.translate === 'MyMemory', '/api/config names the service that translates');
+  r = await api('GET', '/config'); ok(r.body.translate === 'MyMemory' && r.body.translateOwn === true, '/api/config names the service that translates, and lets browsers do it themselves');
+  r = await api('GET', '/translate/route?from=es&to=en', A3); ok(r.status === 200 && r.body.steps?.length === 1 && r.body.steps[0].files.length === 3, 'a browser can ask which files a language takes', JSON.stringify(r.body)); r = await api('GET', '/translate/route?from=es&to=fr', A3); ok(r.body.steps === null, '… and learns when there are none');
+  { const w = await fetch(`http://127.0.0.1:${PORT}/js/translate-worker.js`); const p = await fetch(`http://127.0.0.1:${PORT}/`); ok(/wasm-unsafe-eval/.test(w.headers.get('content-security-policy')) && /default-src 'none'/.test(w.headers.get('content-security-policy')) && !/unsafe-eval/.test(p.headers.get('content-security-policy')), 'only the translator’s own worker may run compiled code, not the page'); const x = await fetch(`http://127.0.0.1:${PORT}/vendor/bergamot-translator.wasm`, { method: 'HEAD' }); ok(x.headers.get('content-type') === 'application/wasm', 'the engine is sent as what it is'); }
   r = await tr({ to: 'en', texts: ['hola, ¿cómo estás hoy?', 'Het weer is zo mooi vandaag'] });
   ok(r.status === 200 && r.body.items[0].text === "en: hola, ¿cómo estás hoy? 'ok'" && r.body.items[0].from === 'es' && r.body.items[1].from === 'nl', 'texts come back translated, with the language they were in', JSON.stringify(r.body));
   ok(trLog.every((x) => x.params.every((p) => p === 'q' || p === 'langpair')) && !trLog.some((x) => x.headers.some((k) => /forwarded|cookie|authorization/.test(k))), 'the service gets the text and nothing about who asked');
@@ -455,7 +458,9 @@ async function main() {
   await stopServer(); startServer({ LIBRETRANSLATE_URL: `${trUrl}/` }); await ready();
   r = await tr({ to: 'de', texts: ['hola a todos', 'gracias'] }); ok(r.status === 200 && r.body.items[0].text === 'de: hola a todos' && trLog.at(-1).path === '/translate', 'with LIBRETRANSLATE_URL, your own LibreTranslate does');
   await stopServer(); startServer({ TRANSLATE: 'off' }); await ready();
-  r = await api('GET', '/config'); const trOff = await tr({ to: 'en', texts: ['hola'] }); ok(r.body.translate === null && trOff.status === 503 && trOff.body.code === 'translate_off', 'TRANSLATE=off turns it off');
+  r = await api('GET', '/config'); const trOff = await tr({ to: 'en', texts: ['hola'] }); ok(r.body.translate === null && r.body.translateOwn === false && trOff.status === 503 && trOff.body.code === 'translate_off', 'TRANSLATE=off turns it off');
+  await stopServer(); startServer({ TRANSLATE: 'local' }); await ready();
+  r = await api('GET', '/config'); const trLocal = await tr({ to: 'en', texts: ['hola'] }); ok(r.body.translate === null && r.body.translateOwn === true && trLocal.status === 503, 'TRANSLATE=local: only on people’s own devices, never through a service');
 
   console.log('\nWatch (videos, found with YouTube.js)');
   await stopServer(); startServer({}); await ready();   // (the YouTube.js stand-in, server/selftest-watch-client.mjs, is what answers)

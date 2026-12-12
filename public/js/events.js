@@ -128,7 +128,7 @@ function bootstrap(d) {
   else if (linked && getChannel(deep.channelId)) visitMessage(deep.channelId, linked);
   if (state.settings.notif.desktop && 'Notification' in window && Notification.permission === 'default') { /* asked from settings, never on load */ }
 }
-gateway.on('ready', (d) => { bootstrap(d); api.get('/config').then((c) => { takeConfig(c); set({ translator: c.translate || null, gifOk: !!c.gifs, watchOk: c.watch !== false, discordOk: !!c.discord, maxUpload: c.maxUpload, turn: !!c.turn, emailVerif: { enabled: !!c.emailVerification?.enabled, required: !!c.emailVerification?.required, smtp: !!c.emailVerification?.smtp } }); }).catch(() => {}); });
+gateway.on('ready', (d) => { bootstrap(d); api.get('/config').then((c) => { takeConfig(c); set({ translator: c.translate || null, translateOwn: !!c.translateOwn, gifOk: !!c.gifs, watchOk: c.watch !== false, discordOk: !!c.discord, maxUpload: c.maxUpload, turn: !!c.turn, emailVerif: { enabled: !!c.emailVerification?.enabled, required: !!c.emailVerification?.required, smtp: !!c.emailVerification?.smtp } }); }).catch(() => {}); });
 
 /* ------------------------------------------------------------ helpers */
 function isMentioned(m, ch) {

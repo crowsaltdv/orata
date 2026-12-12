@@ -15,6 +15,7 @@ import { verificationMode } from './verify.js';
 import { musicStatus } from './music.js';
 import { mirrorDesktop } from './desktop.js';
 import { mountMedia } from './media.js';
+import { mountModels } from './translate-models.js';
 import compression from 'compression';
 
 /* One stray error (in a request, a timer, a picture being resized, the music helper's pipe …) must not take the whole server down: the host answers every request with a 503
@@ -75,11 +76,14 @@ app.use('/uploads', express.static(UPLOAD_DIR, {
 }));
 
 mountMedia(app);   // /thumbs and /ext: small, quick copies of pictures (media.js)
+mountModels(app);   // /translator: the language files for translating in the browser (translate-models.js)
 
 app.use(express.static(path.join(ROOT, 'public'), {
   index: false, extensions: ['html'],   // /terms, /privacy and /guidelines are plain pages (public/*.html)
   setHeaders(res, file) {
+    if (/translate-worker\.js$/.test(file)) res.set('Content-Security-Policy', "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'");   // the translator runs compiled code, which only this worker may; it can reach nothing but this server
     if (/\.(html|js|css)$/.test(file)) res.set('Cache-Control', 'no-cache');
+    else if (/\.wasm$/.test(file)) res.set('Cache-Control', 'public, max-age=2592000');
     else if (/\.(png|jpg|webp|svg|json|woff2?)$/.test(file)) res.set('Cache-Control', 'public, max-age=86400');
   },
 }));
@@ -97,7 +101,7 @@ const INDEX_HTML = (() => {
 })();
 // SPA fallback (client-side routes: /channels/…, /invite/…, /login …)
 app.get('*', (req, res, next) => {
-  if (/^\/(api|uploads|gateway|thumbs|ext)\b/.test(req.path)) return next();
+  if (/^\/(api|uploads|gateway|thumbs|ext|translator)\b/.test(req.path)) return next();
   res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML);
 });
 

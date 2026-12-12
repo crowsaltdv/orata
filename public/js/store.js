@@ -17,7 +17,7 @@ export const state = {
   modals: [], ctx: null, popover: null, saveBar: null, lightbox: null, toasts: [], quick: false, settingsPage: null, serverSettings: null,
   settings: deepMerge(DEFAULT_SETTINGS, migrateSettings(ls('settings', {}))),
   local: deepMerge(DEFAULT_LOCAL, ls('local', {})),
-  translator: null, trOver: {},   // the service the server translates with (null: off), and what was chosen for single messages (translate.js)
+  translator: null, translateOwn: false, trOver: {},   // the service the server translates with (null: none), whether browsers may translate by themselves (translate-engine.js), and what was chosen for single messages (translate.js)
   battery: null, batteryLow: false,   // the device's battery ({ level, charging }, perf.js; null where the browser doesn't say) and whether it is low and not charging
   focused: document.hasFocus(), idle: false, width: window.innerWidth, mobileNav: false,
   music: { genres: null, category: 'top', charts: (ls('musicTop', null)?.length ? { top: ls('musicTop', null) } : {}), chartErrors: {}, searchError: null, recent: ls('musicRecentYT', []) || [], playlists: null, artists: [], query: '', results: null, searching: false, error: null, queue: [], orig: [], index: -1, track: null, playing: false, loading: false, position: 0, duration: 0, volume: Number(ls('musicVolume', 0.7)) || 0.7, muted: false, shuffle: ['off', 'playlist', 'library'].includes(ls('musicShuffle', 'off')) ? ls('musicShuffle', 'off') : 'off', repeat: ['off', 'all', 'one'].includes(ls('musicRepeat', 'off')) ? ls('musicRepeat', 'off') : 'off', library: [], showQueue: false, chartMore: {}, loadingMore: false, resultsMore: false }, musicOk: null, watchOk: null, party: null, partyPanel: false, postIndex: {}, postLists: {},

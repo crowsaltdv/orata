@@ -43,7 +43,7 @@ npm run reset-password <user>    # forgot a password? prints a new one
 | `TURN_TTL` | `86400` | Lifetime of generated TURN credentials, in seconds |
 | `ICE_TRANSPORT_POLICY` | `all` | Set to `relay` to force every call through TURN (testing / hiding IP addresses) |
 | `MUSIC` | on | `MUSIC=off` turns the Music player off — see [Music](#music-youtube-music--no-key-needed) |
-| `TRANSLATE` | on | `TRANSLATE=off` turns translating messages off — see [Translating messages](#translating-messages-no-key-needed) |
+| `TRANSLATE` | on | `TRANSLATE=off` turns translating messages off, `TRANSLATE=local` only the outside services — see [Translating messages](#translating-messages-no-key-needed) |
 | `DEEPL_API_KEY` / `LIBRETRANSLATE_URL` / `MYMEMORY_EMAIL` | – | Translate with DeepL, with your own LibreTranslate server, or with more of MyMemory's free share |
 | `DISCORD_BOT_TOKEN` | – | Turns on the [Discord bridge](#discord-bridge): `/link` mirrors an Orata channel with a Discord channel |
 | `R2_BUCKET` (+ `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) | – | Keeps uploaded files in a [Cloudflare R2 bucket](#cloudflare-r2-for-uploaded-files) instead of the database |
@@ -239,17 +239,20 @@ Right-click a message → **Translate to …** puts it in the language the site 
 Where the text goes, in this order:
 
 1. **The browser itself.** Chrome and Edge can translate on the device. Nothing leaves it.
-2. **The service your server uses** (`server/translate.js`), asked by the server, with only the text: not who wrote it or who is reading. Only messages that come into view are translated, a text is asked for once however many people read it, and text that is already in the right language isn't sent at all (`public/js/lang-detect.js` tells).
+2. **The translator Orata brings along**, also on the device and in every modern browser: [Bergamot](https://github.com/browsermt/bergamot-translator), the open-source engine behind Firefox's translator, with Mozilla's public language models. **No key, no account, no limit, nothing to set up or keep running.** Your server fetches a language from Mozilla the first time somebody needs it, keeps it in `data/translate` and hands it to the browsers (`server/translate-models.js`), which keep it too. The translating runs in a worker (`public/js/translate-worker.js`, `translate-engine.js`), so it costs your server only the download: about 15 to 40 MB per person and language, once. Between two languages that aren't English it goes through English and takes two.
+3. **A translation service**, only while a language is still downloading, or for a language or device the translator can't handle (`server/translate.js`). The server asks it, with only the text: not who wrote it or who is reading. Only messages that come into view are translated, a text is asked for once however many people read it, and text that is already in the right language isn't sent at all (`public/js/lang-detect.js` tells).
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `TRANSLATE` | on | `TRANSLATE=off` turns it off |
-| – | MyMemory | Free and without a key, but only about **5,000 characters a day** for the whole server. Enough for a message now and then, not for automatic translation in a busy server |
+| `TRANSLATE` | on | `TRANSLATE=off` turns it all off. `TRANSLATE=local` uses no outside service at all: messages never leave people's devices, and while a language downloads they wait for it |
+| `TRANSLATE_ENGINE` | on | `off` switches off only the translator Orata brings along |
+| `TRANSLATE_MODELS_KEEP` | `12` | How many language files (one direction each, 15 to 40 MB) stay on the server's disk; the one not used for longest goes first and is fetched again when needed |
+| – | MyMemory | The service used as the backup: free and without a key, about 5,000 characters a day for the whole server |
 | `MYMEMORY_EMAIL` | – | An address MyMemory can reach you at; raises that to about 50,000 characters a day |
-| `DEEPL_API_KEY` | – | Uses [DeepL](https://www.deepl.com/pro-api) (its free plan has 500,000 characters a month) |
+| `DEEPL_API_KEY` | – | Uses [DeepL](https://www.deepl.com/pro-api) (its free plan has 500,000 characters a month). A service you set up yourself goes before the translator Orata brings along, which then takes over when its share is used up |
 | `LIBRETRANSLATE_URL` (+ `LIBRETRANSLATE_KEY`) | – | Uses a [LibreTranslate](https://github.com/LibreTranslate/LibreTranslate) server, for example your own: no limit, and messages never leave your machines |
 
-When the day's share is used up, people are told so once and messages stay as they were written.
+When a service's share is used up, the translator on the device carries on. Only where that can't help either, people are told so once and those messages stay as they were written.
 
 ## Discord bridge
 
@@ -510,6 +513,7 @@ Passwords are hashed with scrypt; sessions are random 256-bit tokens (stored has
 
 * **Rain on glass** is a port of Lucas Bebber's [Rain & Water Effect Experiments](https://tympanus.net/codrops/2015/11/04/rain-water-effect-experiments/) (Codrops, 2015): the drop simulation, the drop textures (`public/img/rain/`) and the water shader come from the [original project](https://github.com/codrops/RainEffect), adapted into a single ES module with Orata's sliders, presets and lightning. Its licence lets you integrate or build upon it in personal or commercial projects, but not republish or redistribute it as-is — so keep it as part of Orata rather than extracting it on its own.
 * **Discord's animated stickers** are played with [lottie-web](https://github.com/airbnb/lottie-web) (MIT, `public/vendor/lottie_light.min.js`, license in `public/vendor/lottie-web.LICENSE.md`).
+* **Translating on the device** is done by [Bergamot Translator](https://github.com/browsermt/bergamot-translator) (MPL-2.0, `public/vendor/bergamot-translator.*`, details in `public/vendor/bergamot-translator.LICENSE.md`) with [Mozilla's language models](https://github.com/mozilla/translations) (MPL-2.0, downloaded by the server, not bundled).
 * **Music** is found with [ytmusicapi](https://github.com/sigma67/ytmusicapi) by sigma67 (MIT, installed with pip, not bundled) and plays in YouTube's embedded player; songs, artwork and videos belong to their artists and YouTube.
 * **Liquid glass** is a pure-CSS glass-button recipe — inset highlights, a blurred diagonal corner glow and a light backdrop blur.
 

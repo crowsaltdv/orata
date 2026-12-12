@@ -28,6 +28,7 @@ import { createSession, findSession, touchSession, endSession, endUserSessions, 
 import { mountMusic, musicReady, musicProblem, playlistCard, songCard } from './music.js';
 import { mountWatch, watchEnabled } from './watch.js';
 import { mountTranslate, translator } from './translate.js';
+import { engineOn } from './translate-models.js';
 import { isStage, isVoiceLike, revalidateStage } from './stage.js';
 import { mountBadges } from './badges.js';
 import { mountThemes, dropUserThemes } from './themes.js';
@@ -205,6 +206,7 @@ export function createApi() {
     emailVerification: verificationMode(),   // { enabled, required, smtp }
     music: await musicReady(), musicWhy: musicProblem(),   // musicWhy: what the server still needs (Python, ytmusicapi), shown on the Music page
     translate: translator(),   // the service that translates messages ("MyMemory", "DeepL", "LibreTranslate"), null when it is off
+    translateOwn: engineOn(),   // whether browsers may translate by themselves with the files from /translator
     watch: watchEnabled(),   // the Watch page (videos from YouTube): false when WATCH=off, which also hides its buttons
     desktop: desktopInfo(),   // the desktop app's installer, when this server has one to hand out: { version, size, url }
   })));

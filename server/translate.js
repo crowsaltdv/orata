@@ -1,14 +1,16 @@
-// Orata — translating messages. The page asks POST /api/translate for the texts it can't translate by itself (Chrome and Edge can, on the device), and this hands them to
-// a translation service:
+// Orata — translating messages. Pages translate by themselves, with the browser's own translator or the one Orata brings along (translate-models.js, public/js/translate-engine.js):
+// free, without a limit, and nothing is sent anywhere. What they can't do — a language there is no model for, or one that is still downloading — they ask POST /api/translate for, and
+// this hands it to a translation service:
 //   MyMemory         the default: free and without a key, but only some 5,000 characters a day per server (50,000 with MYMEMORY_EMAIL)
 //   DeepL            with DEEPL_API_KEY (its free plan has 500,000 characters a month)
 //   LibreTranslate   with LIBRETRANSLATE_URL: a server of your own, so no message ever leaves your machines
-// TRANSLATE=off switches it all off. Only the text goes to the service: not who wrote it, who asked, or from where. Translations are kept in memory, so a text that many
+// TRANSLATE=off switches it all off, TRANSLATE=local only the services (then nothing ever leaves people's devices). Only the text goes to the service: not who wrote it, who asked, or from where. Translations are kept in memory, so a text that many
 // people read is translated once.
 import { ENV, ApiError, bad, sha } from './core.js';
+import { plan } from './translate-models.js';
 import { baseLang, bareText, detect } from '../public/js/lang-detect.js';
 
-const OFF = /^(off|0|false|no)$/i.test(ENV.TRANSLATE || '');
+const OFF = /^(off|0|false|no|local)$/i.test(ENV.TRANSLATE || '');
 const LIBRE = String(ENV.LIBRETRANSLATE_URL || '').replace(/\/+$/, '');
 const DEEPL = ENV.DEEPL_API_KEY ? (ENV.DEEPL_API_URL || (/:fx$/.test(ENV.DEEPL_API_KEY) ? 'https://api-free.deepl.com' : 'https://api.deepl.com')) : '';
 const MYMEMORY = ENV.MYMEMORY_URL || 'https://api.mymemory.translated.net';
@@ -102,6 +104,11 @@ async function translate(texts, to, force) {
 
 const spent = new Map();   // person → { n, reset }: how much text they had translated this hour, so one of them can't use up everybody's share
 export function mountTranslate(r, { h, limit }) {
+  /** Where the files are for translating in the browser: { steps: [{ pair, files }] }, or { steps: null } when that language isn't covered. */
+  r.get('/translate/route', limit('trroute', 120, 60_000, (req) => req.user.id), h(async (req, res) => {
+    const { from, to } = req.query; if (!CODE.test(String(from)) || !CODE.test(String(to))) throw bad('Choose a language to translate to');
+    res.json({ steps: await plan(String(from), String(to)).catch(() => { throw trouble('The translator’s files can’t be reached right now.'); }) });
+  }));
   /** { to: "en", texts: ["hola", …], force: someone asked for this very text } → { items: [{ text, from } | null, …], error, code }: null for a text that couldn't be translated, and `error` then says why. */
   r.post('/translate', limit('translate', 90, 60_000, (req) => req.user.id), h(async (req, res) => {
     if (!translator()) throw new ApiError(503, 'Translating is turned off on this server.', 'translate_off');
