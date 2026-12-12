@@ -5,6 +5,7 @@ The Node server (server/music.js) starts this once and talks to it over stdin/st
 
     -> {"id": 7, "op": "search", "q": "daft punk", "limit": 24}
     <- {"id": 7, "ok": true, "result": [ ...tracks... ]}        or        {"id": 7, "ok": false, "error": "...", "code": "upstream"}
+    <- {"covers": {"<video id>": "https://..."}}                  album covers found after their list was sent (no id: nobody asked)
 
 The first line it prints is {"ready": true, "version": "1.12.3"} (or {"ready": false, "error": "..."} when ytmusicapi is not installed).
 Only public search and browsing are used, so no YouTube login or API key is needed. Audio is not fetched here: ytmusicapi only returns
@@ -18,7 +19,9 @@ import os
 import re
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from functools import partial
 
 for stream in (sys.stdout, sys.stdin):
     try:
@@ -50,7 +53,27 @@ except Exception as e:  # noqa: BLE001
 COUNTRY = (os.environ.get("MUSIC_COUNTRY") or "US").strip().upper()
 if COUNTRY not in SUPPORTED_LOCATIONS:
     COUNTRY = "US"
-yt = YTMusic(language="en", location=COUNTRY)
+
+
+def connection():
+    """The connection to YouTube Music, kept open between requests. A request that gets no answer is given up after a few seconds and sent again: without a limit one
+    that hangs would keep a worker busy for good, and after a few of those nothing would load anymore."""
+    try:
+        import requests
+        from requests.adapters import HTTPAdapter
+        from urllib3.util.retry import Retry
+
+        s = requests.Session()
+        again = Retry(total=2, backoff_factor=0.3, status_forcelist=(500, 502, 503, 504), allowed_methods=None, raise_on_status=False)
+        s.mount("https://", HTTPAdapter(pool_connections=4, pool_maxsize=24, max_retries=again))
+        s.request = partial(s.request, timeout=(4, 9))
+        return s
+    except Exception:  # noqa: BLE001 - ytmusicapi makes its own then
+        return None
+
+
+SESSION = connection()
+yt = YTMusic(language="en", location=COUNTRY, **({"requests_session": SESSION} if SESSION else {}))
 
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 BROWSE_ID = re.compile(r"^[A-Za-z0-9_-]{8,40}$")  # an artist (UC...) or an album (MPREb_...) id
@@ -158,6 +181,7 @@ def tracks_of(items, limit=50):
 
 
 _covers = {}  # (title, artist) -> the song's album cover (or None), so every song is looked up once
+COVER_POOL = ThreadPoolExecutor(max_workers=6)  # shared by every list, so a few big charts at once don't flood YouTube with searches
 
 
 def plain(text):
@@ -181,31 +205,42 @@ def find_cover(t):
             if want and got and have & names and (got.startswith(want) or want.startswith(got)):
                 url = artwork(r.get("thumbnails"))
                 break
-    except Exception:  # noqa: BLE001 - no cover found: the video still stays
-        url = None
+    except Exception:  # noqa: BLE001 - the video still stays for now; the cover is looked for again the next time
+        return None
+    if len(_covers) > 8000:
+        _covers.clear()
     _covers[key] = url
     return url
 
 
-def with_covers(tracks, budget=6.0):
-    """Charts and music videos only come with a still from the video. Swap in the song's real album cover, looking them up side by side for a few seconds at most
-    (the ones not done in time finish in the background and are used the next time)."""
+def late_cover(t, future):
+    try:
+        url = future.result()
+    except Exception:  # noqa: BLE001
+        url = None
+    if url:
+        out({"covers": {t["id"]: url}})
+
+
+def with_covers(tracks, budget=0.8):
+    """Charts and music videos only come with a still from the video. Swap in the song's real album cover, looking them up side by side. The list doesn't wait for them all:
+    what isn't there after a moment is sent afterwards, as {"covers": {id: url}} lines."""
     todo = [t for t in tracks if t.get("artwork") and "ytimg.com" in t["artwork"]]
-    pool = ThreadPoolExecutor(max_workers=8)
     futures = {}
     for t in todo:
         key = (t["title"].lower(), t["artist"].lower())
         if key in _covers:
             t["artwork"] = _covers[key] or t["artwork"]
         else:
-            futures[pool.submit(find_cover, t)] = t
-    done, _ = wait(futures, timeout=budget)
+            futures[COVER_POOL.submit(find_cover, dict(t))] = t
+    done, late = wait(futures, timeout=budget)
     for f in done:
         try:
             futures[f]["artwork"] = f.result() or futures[f]["artwork"]
         except Exception:  # noqa: BLE001
             pass
-    pool.shutdown(wait=False)
+    for f in late:
+        f.add_done_callback(partial(late_cover, futures[f]))
     return tracks
 
 
@@ -218,8 +253,6 @@ _moods = {"at": 0.0, "table": {}, "order": []}
 
 def mood_table():
     """key -> {name, params, group} from YouTube Music's "Moods & genres" page, the popular genres first, then the moods (kept for six hours)."""
-    import time
-
     if _moods["table"] and time.time() - _moods["at"] < 6 * 3600:
         return _moods
     table = {}
@@ -255,8 +288,6 @@ def trending():
 def more_lists(key):
     # After the first page, Top Songs goes on through the country's other chart playlists (daily, weekly, the genre charts) and Trending through
     # the full trending playlists behind its first 20. Kept for an hour; songs already shown are dropped by the server.
-    import time
-
     hit = _more.get(key)
     if hit and time.time() - hit[0] < 3600:
         return hit[1]
@@ -286,7 +317,7 @@ def playlist_page(ids, page):
         found = tracks_of(yt.get_playlist(ids[page - 1], limit=100).get("tracks") or [], 100)
     except Exception:  # noqa: BLE001 - one playlist gone: the next page goes on
         found = []
-    return {"tracks": with_covers(found, 4.0), "more": page < len(ids)}
+    return {"tracks": with_covers(found), "more": page < len(ids)}
 
 
 def songs_shelf(raw):
@@ -564,7 +595,14 @@ def handle(line):
         fn = OPS.get(req.get("op"))
         if not fn:
             raise Problem("Unknown operation", "bad_request")
-        out({"id": rid, "ok": True, "result": fn(req)})
+        try:
+            result = fn(req)
+        except Problem:
+            raise
+        except Exception:  # noqa: BLE001 - YouTube now and then answers with a page that has a piece missing: the same question a moment later is fine
+            time.sleep(0.4)
+            result = fn(req)
+        out({"id": rid, "ok": True, "result": result})
     except Problem as e:
         out({"id": rid, "ok": False, "error": str(e), "code": e.code})
     except Exception as e:  # noqa: BLE001 - YouTube changed something, the network is down, ...: say so, keep running
@@ -577,7 +615,7 @@ def main():
         print(f"ytmusicapi {ytmusicapi.__version__}: search works, {len(found)} songs, first: {found[0]['title'] if found else '-'}")
         return
     out({"ready": True, "version": getattr(ytmusicapi, "__version__", "?")})
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         for line in sys.stdin:
             line = line.strip()
             if line:

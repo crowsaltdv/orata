@@ -1,13 +1,14 @@
 // Orata — profile card (popout, side panel and full modal) + user context menus.
 import { html, useState, useEffect, cx, formatMemberSince, copyText, avatarColor } from '/js/lib.js';
-import { thumb } from '/js/lite.js';
+import { small, lighter } from '/js/lite.js';
 import { state, set, useSel, openModal, closeModal, closePopover, openContext, toast, hasPerm, memberOf, topRole, nameOf, goDm, isOwnerOf } from '/js/store.js';
 import { Icon } from '/js/icons.js';
-import { Avatar, Btn, IconBtn, MODALS, POPOVERS, Modal, Spinner, TextInput, confirmDialog } from '/js/ui.js';
+import { Avatar, Pic, Btn, IconBtn, MODALS, POPOVERS, Modal, Spinner, TextInput, confirmDialog } from '/js/ui.js';
 import { api } from '/js/api.js';
 import { act, openDm } from '/js/actions.js';
 import { renderMarkdown } from '/js/markdown.js';
 import { t } from '/js/i18n.js';
+import { useTranslated } from '/js/translate.js';
 import { ListeningCard, myListening } from '/js/music.js';
 import { cardLook, CardDecor, NameText, useProfileFonts } from '/js/profile-style.js';
 import { Badges, isDev } from '/js/badges.js';
@@ -67,7 +68,7 @@ export function userMenu(userId, serverId) {
 
 /** A banner picture is shown at the shape it was cropped to (3 : 1), so what you chose in the crop dialog is exactly what shows. `shape={false}` keeps a fixed strip. */
 export function Banner({ user, height = 96, server, shape = true }) {
-  const style = user.banner ? { backgroundImage: `url("${thumb(user.banner, 480)}")` } : { background: `linear-gradient(135deg, ${user.bannerColor || avatarColor(user.id)}, ${user.accentColor || 'var(--accent-2)'})` };
+  const style = user.banner ? { backgroundImage: `url("${small(user.banner, lighter() ? 480 : 960)}")` } : { background: `linear-gradient(135deg, ${user.bannerColor || avatarColor(user.id)}, ${user.accentColor || 'var(--accent-2)'})` };
   void server;
   return html`<div class="pc-banner" style=${{ ...(user.banner && shape ? { aspectRatio: '3 / 1' } : { height: height + 'px' }), ...style }}></div>`;
 }
@@ -79,7 +80,7 @@ function ProfileMore({ user, member }) {
   return html`<div class=${cx('pc-more', open && 'open')}>
     <button type="button" class="pc-more-btn" aria-expanded=${open} onClick=${() => setOpen(!open)}><span>${open ? t('Show less') : t('Show more')}</span><${Icon} name="chevron-down" size=${16} sw=${2.4} /></button>
     <div class="pc-more-body"><div class="pc-more-in">
-      ${conn ? html`<div class="pc-section"><h5>${t('Connections')}</h5><div class="pc-conn"><img class="pc-conn-av" src=${conn.avatar} alt="" loading="lazy" referrerpolicy="no-referrer" /><span class="pc-conn-text"><b>${conn.name}</b><small>Discord · @${conn.username}</small></span></div></div>` : null}
+      ${conn ? html`<div class="pc-section"><h5>${t('Connections')}</h5><div class="pc-conn"><${Pic} class="pc-conn-av" url=${conn.avatar} fallback=${html`<span class="pc-conn-av none"><${Icon} name="user" size=${17} /></span>`} /><span class="pc-conn-text"><b>${conn.name}</b><small>Discord · @${conn.username}</small></span></div></div>` : null}
       <div class="pc-section"><h5>${t('Orata Member Since')}</h5><div class="pc-since"><span><${Icon} name="calendar" size=${15} />${formatMemberSince(user.createdAt)}</span>${member ? html`<span><span class="dot">•</span><${Icon} name="server" size=${14} />${formatMemberSince(member.joinedAt)}</span>` : null}</div></div>
     </div></div>
   </div>`;
@@ -93,13 +94,14 @@ export function ProfileCard({ userId, serverId, mode = 'popout', onClose, userOv
   const server = useSel((s) => (serverId ? s.servers[serverId] : null));
   const d = useProfile(userId); const [msg, setMsg] = useState('');
   useProfileFonts(user?.profile);
+  const theirs = useTranslated(userId === me?.id ? null : user?.bio); const about = userId === me?.id ? user?.bio : theirs;
   if (!user) return html`<div class="profile-card ${mode}"><div class="pk-center"><${Spinner} /></div></div>`;
   const self = userId === me.id; const nick = member?.nick;
   const roles = member && server ? server.roles.filter((r) => member.roles.includes(r.id)).sort((a, b) => b.position - a.position) : [];
   const cs = user.customStatus;
   const playingNow = useSel((s) => (userId === s.me?.id && s.music.playing ? s.music.track : null));   // your own card follows your player, whatever Activity Status says
   const listening = userId === me.id ? (playingNow ? myListening() : null) : user.listening;
-  const bio = user.bio ? renderMarkdown(user.bio, { serverId }) : '';
+  const bio = about ? renderMarkdown(about, { serverId }) : '';
   const act2 = (fn) => async () => { await fn(); };
   const look = cardLook(user.profile);
   return html`<div class=${cx('profile-card', mode, ...look.cls)} style=${look.style}>
@@ -119,11 +121,11 @@ export function ProfileCard({ userId, serverId, mode = 'popout', onClose, userOv
       ${user.terminated ? html`<div class="pc-terminated"><${Icon} name="ban" size=${15} />${t('Account terminated by Orata staff')}</div>` : null}
       ${cs ? html`<div class="pc-status"><span>${cs.emoji}</span>${cs.text}</div>` : null}
       ${listening ? html`<${ListeningCard} listening=${listening} />` : null}
-      ${mode === 'panel' && d ? html`<div class="pc-mutual-row">${d.mutualServers.length ? html`<span class="mut-avs">${d.mutualServers.slice(0, 3).map((s) => html`<span class="mut-av" title=${s.name}>${s.icon ? html`<img src=${s.icon} alt="" />` : s.name[0]}</span>`)}</span><span>${d.mutualServers.length} ${t('Mutual Servers')}</span>` : null}</div>` : null}
+      ${mode === 'panel' && d ? html`<div class="pc-mutual-row">${d.mutualServers.length ? html`<span class="mut-avs">${d.mutualServers.slice(0, 3).map((s) => html`<span class="mut-av" title=${s.name}><${Pic} url=${s.icon} fallback=${s.name[0]} /></span>`)}</span><span>${d.mutualServers.length} ${t('Mutual Servers')}</span>` : null}</div>` : null}
       ${bio ? html`<div class="pc-section"><h5>${t('About Me')}</h5><div class="pc-bio msg-content" dangerouslySetInnerHTML=${{ __html: bio }}></div></div>` : null}
       ${roles.length ? html`<div class="pc-section"><h5>${roles.length > 1 ? t('Roles') : t('Role')}</h5><div class="pc-roles">${roles.map((r) => html`<span class="role-chip"><i style=${{ background: r.color || 'var(--text-3)' }}></i>${r.name}</span>`)}</div></div>` : null}
       <${ProfileMore} user=${user} member=${member} />
-      ${mode !== 'panel' && d && (d.mutualServers.length || d.mutualFriends.length) && mode === 'modal' ? html`<div class="pc-section"><h5>${t('Mutual Servers')} — ${d.mutualServers.length}</h5><div class="pc-list">${d.mutualServers.map((s) => html`<div class="pc-list-item"><span class="mut-av">${s.icon ? html`<img src=${s.icon} alt="" />` : s.name[0]}</span>${s.name}</div>`)}</div></div>
+      ${mode !== 'panel' && d && (d.mutualServers.length || d.mutualFriends.length) && mode === 'modal' ? html`<div class="pc-section"><h5>${t('Mutual Servers')} — ${d.mutualServers.length}</h5><div class="pc-list">${d.mutualServers.map((s) => html`<div class="pc-list-item"><span class="mut-av"><${Pic} url=${s.icon} fallback=${s.name[0]} /></span>${s.name}</div>`)}</div></div>
         <div class="pc-section"><h5>${t('Mutual Friends')} — ${d.mutualFriends.length}</h5><div class="pc-list">${d.mutualFriends.map((f) => html`<div class="pc-list-item"><${Avatar} user=${f} size=${26} />${f.displayName}</div>`)}</div></div>` : null}
       ${mode === 'popout' && !self ? html`<div class="pc-msg"><input class="input" placeholder=${`${t('Message')} @${user.username}`} value=${msg} onInput=${(e) => setMsg(e.target.value)} onKeyDown=${async (e) => { if (e.key === 'Enter' && msg.trim()) { const ch = await openDm(userId); if (ch) { const { sendMessage } = await import('/js/actions.js'); const { encodeMentions } = await import('/js/markdown.js'); await sendMessage(ch, { content: encodeMentions(msg.trim(), ch) }); } onClose?.(); closePopover(); } }} /></div>` : null}
       ${mode !== 'modal' ? html`<button type="button" class="pc-view" onClick=${() => { closePopover(); openModal('profile', { userId, serverId }); }}>${t('View Full Profile')}</button>` : null}

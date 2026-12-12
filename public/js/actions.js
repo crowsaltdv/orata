@@ -3,6 +3,7 @@ import { state, set, getChannel, toast, updateSettings, goDm, goChannel, addUser
 import { api } from '/js/api.js';
 import { cmpId, debounce, uid } from '/js/lib.js';
 import { playSound } from '/js/sound.js';
+import { t } from '/js/i18n.js';
 
 export function errMsg(e) { return e?.message || 'Something went wrong'; }
 export async function act(promise, { success, silent } = {}) {
@@ -23,62 +24,126 @@ export function mapMessage(chId, id, fn) {
   if (hit) set({ msgs: { ...state.msgs, [chId]: { ...e, list } } });
 }
 
-export async function loadMessages(chId, { around, force } = {}) {
-  const e = getEntry(chId);
-  if (!force && !around && (e.loaded || e.loading)) return;
-  patchEntry(chId, { loading: true });
+const turn = {};     // channel → counts every change of the window of messages it shows, so an answer that comes late never overwrites a newer one
+const newest = {};   // channel → its newest messages, kept while an older part of it is on screen (the way back is instant)
+const bump = (chId) => (turn[chId] = (turn[chId] || 0) + 1);
+
+/** Loads a channel's newest messages when they aren't here yet. When they are only out of date (`stale`: the connection dropped, or we were reading older ones) they are brought up to
+ *  date without anything blinking: what is on screen stays. `force` loads them whatever is there. */
+export async function loadMessages(chId, { force } = {}) {
+  const e = getEntry(chId); const quiet = e.loaded && e.stale && !e.hasNewer;
+  if (!force && ((e.loaded && !quiet) || e.loading)) return;
+  const my = bump(chId); const had = new Set(e.list.map((m) => m.id));
+  patchEntry(chId, { loading: !quiet, stale: false, error: null });
   try {
-    const q = around ? `around=${around}&limit=50` : 'limit=50';
-    const r = await api.get(`/channels/${chId}/messages?${q}`);
+    const r = await api.get(`/channels/${chId}/messages?limit=50`);
+    if (my !== turn[chId]) return;
     addUsers(r.users);
-    const list = r.messages;
-    const last = state.lastMsg[chId];
-    const reachedEnd = !around || !last || (list.length && cmpId(list[list.length - 1].id, last) >= 0);
-    patchEntry(chId, { list, loaded: true, loading: false, hasMore: r.hasMore, hasNewer: !reachedEnd, fresh: Date.now() });
+    patchEntry(chId, (cur) => {
+      const got = new Set(r.messages.map((m) => m.id)); const end = r.messages[r.messages.length - 1]?.id || '0';
+      const older = cur.hasNewer ? -1 : cur.list.findIndex((m) => m.id === r.messages[0]?.id);   // more had been loaded above: that stays
+      const extra = cur.hasNewer ? [] : cur.list.filter((m) => (m.id.startsWith('n:') ? true : !got.has(m.id) && !had.has(m.id) && cmpId(m.id, end) > 0));   // still sending, or it arrived meanwhile
+      return { list: [...(older > 0 ? cur.list.slice(0, older) : []), ...r.messages, ...extra], loaded: true, loading: false, hasMore: older > 0 ? cur.hasMore : r.hasMore, hasNewer: false };
+    });
+    delete newest[chId];
   } catch (err) {
-    patchEntry(chId, { loading: false, error: errMsg(err) });
+    if (my === turn[chId]) patchEntry(chId, quiet ? { loading: false } : { loading: false, error: errMsg(err) });
   }
 }
 export async function loadOlder(chId) {
   const e = getEntry(chId); if (e.loading || !e.hasMore || !e.list.length) return;
-  patchEntry(chId, { loading: true });
+  const my = turn[chId]; patchEntry(chId, { loading: true });
   try {
     const r = await api.get(`/channels/${chId}/messages?before=${e.list[0].id}&limit=50`);
+    if (my !== turn[chId]) return;
     addUsers(r.users);
     patchEntry(chId, (cur) => ({ ...cur, list: [...r.messages.filter((m) => !cur.list.some((x) => x.id === m.id)), ...cur.list], hasMore: r.hasMore, loading: false, prepended: Date.now() }));
-  } catch { patchEntry(chId, { loading: false }); }
+  } catch { if (my === turn[chId]) patchEntry(chId, { loading: false }); }
 }
 export async function loadNewer(chId) {
   const e = getEntry(chId); if (e.loading || !e.hasNewer || !e.list.length) return;
-  patchEntry(chId, { loading: true });
+  const my = turn[chId]; patchEntry(chId, { loading: true });
   try {
     const r = await api.get(`/channels/${chId}/messages?after=${e.list[e.list.length - 1].id}&limit=50`);
+    if (my !== turn[chId]) return;
     addUsers(r.users);
     const last = state.lastMsg[chId];
     patchEntry(chId, (cur) => {
       const list = [...cur.list, ...r.messages.filter((m) => !cur.list.some((x) => x.id === m.id))];
       return { ...cur, list, loading: false, hasNewer: !(last && cmpId(list[list.length - 1].id, last) >= 0) };
     });
-  } catch { patchEntry(chId, { loading: false }); }
+  } catch { if (my === turn[chId]) patchEntry(chId, { loading: false }); }
 }
-export async function jumpToLatest(chId) { await loadMessages(chId, { force: true }); set({ jump: { id: null, ts: Date.now(), bottom: true, chId } }); }
+
+/* ------------------------------------------------------------ jumping to a message */
+// A jump shows the messages around one in the same moment as it scrolls there. They are asked for when the pointer reaches whatever leads to the message (a reply's line, a pin, a
+// search result), so by the time it is pressed they are usually here.
+const around = new Map();   // "channel:message" → { at, p }
+function fetchAround(chId, mid) {
+  const key = `${chId}:${mid}`; const hit = around.get(key); if (hit && Date.now() - hit.at < 30_000) return hit.p;
+  const p = api.get(`/channels/${chId}/messages?around=${mid}&limit=50`); p.catch(() => around.delete(key));
+  if (around.size > 60) around.delete(around.keys().next().value);
+  around.set(key, { at: Date.now(), p }); return p;
+}
+/** Signed out, or in as someone else: nothing fetched before may be seen. */
+export function forgetChats() { around.clear(); for (const o of [newest, jumps]) for (const k of Object.keys(o)) delete o[k]; for (const k of Object.keys(turn)) turn[k]++; warming++; }
+/** Something in a channel changed: what was fetched ahead of a jump is out of date. */
+export function forgetAround(chId) { for (const k of around.keys()) if (k.startsWith(chId + ':')) around.delete(k); }
+/** Fetches the messages around one ahead of time (the pointer is on something that jumps to it). */
+export function warmMessage(chId, mid) { if (chId && mid && getChannel(chId) && !getEntry(chId).list.some((m) => m.id === mid)) fetchAround(chId, mid).catch(() => {}); }
+const jumps = {};
+/** Puts the part of a channel around a message on screen, at that message: 'ok', 'gone' (it was deleted), 'error', or 'late' when another jump came after this one. */
+async function showAround(chId, mid, then = null) {
+  const jump = () => ({ id: mid, ts: Date.now(), chId }); const my = (jumps[chId] = (jumps[chId] || 0) + 1);
+  if (getEntry(chId).list.some((m) => m.id === mid)) { then?.(); set({ jump: jump() }); return 'ok'; }
+  let r; try { r = await fetchAround(chId, mid); } catch { return 'error'; }
+  if (my !== jumps[chId]) return 'late';
+  if (!r.messages.some((m) => m.id === mid)) return 'gone';
+  addUsers(r.users); bump(chId);
+  const cur = getEntry(chId); if (cur.loaded && !cur.hasNewer) newest[chId] = cur;
+  const last = state.lastMsg[chId]; const atEnd = !last || cmpId(r.messages[r.messages.length - 1].id, last) >= 0;
+  set({ msgs: { ...state.msgs, [chId]: { list: r.messages, loaded: true, loading: false, hasMore: r.hasMore, hasNewer: !atEnd } }, jump: jump() });
+  then?.(); return 'ok';
+}
+/** Back to the newest messages: the ones that were there before show at once, and are then brought up to date. */
+export async function jumpToLatest(chId) {
+  const kept = newest[chId]; delete newest[chId]; const jump = () => ({ id: null, ts: Date.now(), bottom: true, chId });
+  jumps[chId] = (jumps[chId] || 0) + 1;
+  if (!kept) { await loadMessages(chId, { force: true }); set({ jump: jump() }); return; }
+  bump(chId); set({ msgs: { ...state.msgs, [chId]: { ...kept, list: kept.list.slice(-50), hasMore: kept.hasMore || kept.list.length > 50, loading: false, hasNewer: false, stale: true } }, jump: jump() });
+  loadMessages(chId);
+}
 export async function jumpToMessage(chId, mid) {
-  const e = getEntry(chId);
-  if (!e.list.some((m) => m.id === mid)) await loadMessages(chId, { around: mid, force: true });
-  set({ jump: { id: mid, ts: Date.now(), chId } });
+  const r = await showAround(chId, mid);
+  if (r === 'gone') toast(t('The original message was deleted'), 'info', 3200); else if (r === 'error') toast(t('Couldn’t open the original message. Try again.'), 'error', 3200);
+  return r;
 }
-/** Opens a message in its own channel (a forward's "from" line): loads the messages around it, goes there and scrolls to it.
+/** Opens a message in its own channel (a forward's "from" line, a search result, a link to it): goes there with the messages around it loaded, at the message.
  *  Says why not when it can't: 'hidden' (you can't see that channel), 'gone' (the message was deleted) or 'error' (it couldn't be loaded). */
 export async function openMessage(chId, mid) {
   const ch = getChannel(chId); if (!ch) return 'hidden';
-  const t0 = Date.now();
-  await loadMessages(chId, { around: mid, force: true });
-  const e = getEntry(chId);
-  if (!(e.fresh >= t0)) return 'error';   // (loadMessages stamps `fresh` only when it worked)
-  if (!e.list.some((m) => m.id === mid)) return 'gone';
-  if (ch.serverId) goChannel(ch.serverId, chId); else goDm(chId);
-  set({ jump: { id: mid, ts: Date.now(), chId } });
-  return 'ok';
+  return showAround(chId, mid, () => { if (state.route.channelId !== chId) { if (ch.serverId) goChannel(ch.serverId, chId); else goDm(chId); } });
+}
+/** openMessage, saying why when it can't. */
+export async function visitMessage(chId, mid) {
+  const r = await openMessage(chId, mid);
+  if (r === 'gone') toast(t('The original message was deleted'), 'info', 3200);
+  else if (r === 'hidden') toast(t('You can’t see the channel it came from'), 'info', 3200);
+  else if (r === 'error') toast(t('Couldn’t open the original message. Try again.'), 'error', 3200);
+  return r;
+}
+let warming = 0; let over = 0;
+/** The pointer rests on a chat in the list: load it now, so it is there when pressed. */
+export const warmSoon = (chId) => { clearTimeout(over); over = setTimeout(() => loadMessages(chId), 50); };
+/** Loads the newest messages of chats you may well open next, one after another once things are quiet, so opening one shows it at once. */
+export async function warmChannels(ids, wait = 700) {
+  const my = ++warming; const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  await pause(wait);
+  for (const id of ids) {
+    if (my !== warming || document.hidden) return;
+    if (!getChannel(id) || getEntry(id).loaded) continue;
+    await loadMessages(id); await pause(60);
+  }
 }
 
 /* ------------------------------------------------------------ sending */

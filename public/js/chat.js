@@ -10,6 +10,7 @@ import { MembersPanel, DmProfilePanel, PinsPanel, SearchPanel } from '/js/panels
 import { voice } from '/js/voice.js';
 import { closeModal } from '/js/store.js';
 import { t } from '/js/i18n.js';
+import { useTranslated } from '/js/translate.js';
 
 export function effectivePanel(view, ch, panel) {
   if (!ch) return null;
@@ -43,8 +44,8 @@ export function RightPanel() {
 }
 
 MODALS.topic = function TopicModal({ id, channelId }) {
-  const ch = getChannel(channelId);
-  return html`<${Modal} title=${`#${ch?.name}`} width=${480} onClose=${() => closeModal(id)}><p style="white-space:pre-wrap;line-height:1.5">${ch?.topic || 'No topic set.'}</p><//>`;
+  const ch = getChannel(channelId); const topic = useTranslated(ch?.topic);
+  return html`<${Modal} title=${`#${ch?.name}`} width=${480} onClose=${() => closeModal(id)}><p style="white-space:pre-wrap;line-height:1.5">${topic || 'No topic set.'}</p><//>`;
 };
 
 export function ChatView() {
@@ -59,7 +60,7 @@ export function ChatView() {
   const connection = useSel((s) => s.connection);
   const query = useSel((s) => s.searchQuery);
   const ghost = useSel((s) => !!s.servers[ch?.serverId]?.ghost);   // Orata staff reading a server they aren't in (staff.js)
-  const [Stage, setStage] = useState(null);
+  const [Stage, setStage] = useState(null); const topic = useTranslated(ch?.topic);
   useEffect(() => { if (ch && !ch.serverId && roomCount) import('/js/voiceview.js').then((m) => setStage(() => m.CallStage)); }, [ch?.id, roomCount]);
   // type anywhere to focus the composer
   useEffect(() => {
@@ -92,7 +93,7 @@ export function ChatView() {
         ${isPost && ch.status === 'accepted' ? html`<span class="app-pill ok"><${Icon} name="check" size=${12} sw=${3} />${t('Accepted')}</span>` : null}
         ${isDm && !isGroup && other?.customStatus ? html`<span class="m-topic" style="border:0;padding:0">${other.customStatus.emoji} ${other.customStatus.text}</span>` : null}
       </div>
-      ${!isDm && ch.topic ? html`<div class="m-topic" onClick=${() => openModal('topic', { channelId: ch.id })} title=${ch.topic}>${ch.topic}</div>` : null}
+      ${!isDm && ch.topic ? html`<div class="m-topic" onClick=${() => openModal('topic', { channelId: ch.id })} title=${topic}>${topic}</div>` : null}
       <div class="m-actions">
         ${isDm ? html`<${IconBtn} icon="phone" label=${connected ? t('In call') : t('Start Voice Call')} active=${connected} onClick=${() => (connected ? null : startCall(false))} />
           <${IconBtn} icon="video" label=${t('Start Video Call')} onClick=${() => startCall(true)} />` : null}

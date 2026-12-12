@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import sharp from 'sharp';
 import { ROOT, UPLOAD_DIR, ENV, ensureBot, db, remoteFiles, restoreUpload, storageSummary, BUILD } from './core.js';
 import { discordOn } from './discord.js';
 import { createApi, turnConfigured, desktopDownload } from './api.js';
@@ -15,6 +14,7 @@ import { mailConfig } from './mail.js';
 import { verificationMode } from './verify.js';
 import { musicStatus } from './music.js';
 import { mirrorDesktop } from './desktop.js';
+import { mountMedia } from './media.js';
 import compression from 'compression';
 
 /* One stray error (in a request, a timer, a picture being resized, the music helper's pipe …) must not take the whole server down: the host answers every request with a 503
@@ -74,23 +74,7 @@ app.use('/uploads', express.static(UPLOAD_DIR, {
   },
 }));
 
-// Lite mode's lighter pictures (public/js/lite.js): an uploaded image 96, 256 or 480 pixels wide as WebP (a GIF's first frame), made once and kept
-const THUMB_W = new Set([96, 256, 480]); const THUMBS = path.join(os.tmpdir(), 'orata-thumbs');
-app.get('/thumbs/:w/:name', async (req, res) => {
-  const w = Number(req.params.w); const name = String(req.params.name);
-  if (!THUMB_W.has(w) || !/^[A-Za-z0-9_.-]{1,120}\.(png|jpe?g|gif|webp|avif)$/i.test(name)) return res.status(404).end();
-  const out = path.join(THUMBS, `${w}-${name}.a.webp`);   // .a: animated GIFs keep their frames (older copies were stills)
-  try {
-    if (!fs.existsSync(out)) {
-      if (remoteFiles) await restoreUpload(name);   // with Postgres or R2 the disk is only a cache
-      const src = path.join(UPLOAD_DIR, name); if (!fs.existsSync(src)) return res.status(404).end();
-      fs.mkdirSync(THUMBS, { recursive: true });
-      const make = (animated) => sharp(src, { animated, limitInputPixels: 50_000_000 }).rotate().resize({ width: w, withoutEnlargement: true }).webp({ quality: 55 }).toFile(out);
-      await make(true).catch(() => make(false));   // a GIF with too many frames to redo stays a still
-    }
-    res.set({ 'Cache-Control': 'public, max-age=2592000, immutable', 'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'cross-origin' }).type('image/webp').sendFile(out);
-  } catch { res.status(404).end(); }
-});
+mountMedia(app);   // /thumbs and /ext: small, quick copies of pictures (media.js)
 
 app.use(express.static(path.join(ROOT, 'public'), {
   index: false, extensions: ['html'],   // /terms, /privacy and /guidelines are plain pages (public/*.html)
@@ -113,7 +97,7 @@ const INDEX_HTML = (() => {
 })();
 // SPA fallback (client-side routes: /channels/…, /invite/…, /login …)
 app.get('*', (req, res, next) => {
-  if (/^\/(api|uploads|gateway|thumbs)\b/.test(req.path)) return next();
+  if (/^\/(api|uploads|gateway|thumbs|ext)\b/.test(req.path)) return next();
   res.set('Cache-Control', 'no-cache').type('html').send(INDEX_HTML);
 });
 

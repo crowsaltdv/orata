@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { ENV, ROOT, db, save, emitTo, relatedUserIds, publicUser, selfUser, ApiError, bad, notFound, newId } from './core.js';
+import { DATA_DIR, ENV, ROOT, db, save, emitTo, relatedUserIds, publicUser, selfUser, ApiError, bad, notFound, newId } from './core.js';
 
 const COUNTRY = (String(ENV.MUSIC_COUNTRY || 'US').trim().toUpperCase().match(/^[A-Z]{2}$/) || ['US'])[0];
 const PER_MIN = Math.max(1, Number(ENV.MUSIC_API_PER_MIN) || 40);
@@ -68,7 +68,7 @@ function launch([cmd, ...args]) {
   return new Promise((resolve, reject) => {
     let child; let phase = 'starting'; let buf = ''; let tail = '';   // starting → running (it said it is ready) or failed
     const fail = (err) => { if (phase !== 'starting') return; phase = 'failed'; clearTimeout(timer); try { child?.kill(); } catch { /* already gone */ } reject(err); };
-    const timer = setTimeout(() => fail(new Error('it did not start within 20 seconds')), 20_000);
+    const timer = setTimeout(() => fail(new Error('it did not start within a minute')), 60_000);   // (a small free server that just woke up takes its time)
     try { child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, MUSIC_COUNTRY: COUNTRY, PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1' } }); } catch (e) { clearTimeout(timer); return reject(e); }
     child.on('error', (e) => fail(new Error(e.code === 'ENOENT' ? `${cmd} was not found` : e.message)));
     child.stdin.on('error', () => { /* the helper died while we wrote to it: its 'exit' follows and the next request starts a new one (an unhandled pipe error would stop the whole server) */ });
@@ -81,7 +81,7 @@ function launch([cmd, ...args]) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue;
         let m; try { m = JSON.parse(line); } catch { continue; }
         if (phase === 'starting') { if (m.ready === true) { phase = 'running'; clearTimeout(timer); resolve({ child, version: m.version }); } else fail(new Error(m.error || 'the helper did not start')); }
-        else if (phase === 'running') onReply(m);
+        else if (phase === 'running') { if (m.covers) gotCovers(m.covers); else onReply(m); }
       }
     });
     child.on('exit', (code) => { if (phase === 'starting') fail(new Error(tail.trim() || `it exited with code ${code}`)); else if (phase === 'running') onExit(child); });
@@ -101,35 +101,49 @@ async function ensure() {
   return starting;
 }
 process.on('exit', () => { try { helper?.child.kill(); } catch { /* ignore */ } });
-/** Is music usable? A problem found earlier is looked at again once a minute, so installing Python or the library needs no restart. */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+/** Is music usable? A problem found earlier is looked at again once a minute, so installing Python or the library needs no restart. Null while the helper is still starting: nobody should wait for that. */
 export async function musicReady() {
   if (!enabled()) return false;
-  if (!helper && (!problem || Date.now() - problemAt >= 60_000)) await ensure().catch(() => {});
+  if (!helper && (!problem || Date.now() - problemAt >= 60_000)) {
+    const up = await Promise.race([ensure().then(() => true, () => true), sleep(2500)]);
+    if (!up) return null;
+  }
   return !problem;
 }
 /** Starts the helper now (the server does this at launch) and says how it went. */
 export async function musicStatus() {
   if (!enabled()) return 'off (MUSIC=off)';
-  try { const h = await ensure(); return `ready (ytmusicapi ${h.version && h.version !== '?' ? h.version : ''})`.replace(' )', ')') + ' — MUSIC=off in .env turns it off'; } catch { return `OFF — ${problem}`; }
+  try { const h = await ensure(); warmUp(); return `ready (ytmusicapi ${h.version && h.version !== '?' ? h.version : ''})`.replace(' )', ')') + ' — MUSIC=off in .env turns it off'; } catch { return `OFF — ${problem}`; }
 }
 
-async function ask(op, params = {}, timeoutMs = 25_000) {
+let silent = 0;   // requests in a row the helper never answered
+async function askOnce(op, params, timeoutMs) {
   const h = await ensure();
   return new Promise((resolve, reject) => {
     const id = ++seq;
-    const timer = setTimeout(() => { pending.delete(id); reject(new ApiError(504, 'Music took too long to load. Try again.', 'music_upstream')); }, timeoutMs);
-    pending.set(id, { resolve, reject, timer });
+    const timer = setTimeout(() => {
+      pending.delete(id); reject(new ApiError(504, 'Music took too long to load. Try again.', 'music_upstream'));
+      if (++silent >= 3 && helper?.child === h.child) { silent = 0; helper = null; try { h.child.kill(); } catch { /* already gone */ } }   // it hangs: the next request starts a new one
+    }, timeoutMs);
+    pending.set(id, { resolve: (v) => { silent = 0; resolve(v); }, reject: (e) => { silent = 0; reject(e); }, timer });
     const stopped = () => { if (!pending.delete(id)) return; clearTimeout(timer); if (helper?.child === h.child) helper = null; reject(new ApiError(502, 'The music helper stopped. Try again.', 'music_upstream')); };   // (the next request starts a new one)
     try { h.child.stdin.write(`${JSON.stringify({ ...params, id, op })}\n`, (err) => { if (err) stopped(); }); } catch { stopped(); }
   });
 }
+/** A question for the helper. When it stops in the middle of one, the question goes to the new one. */
+const ask = (op, params = {}, timeoutMs = 25_000) => askOnce(op, params, timeoutMs).catch((e) => { if (e.code !== 'music_upstream' || !/stopped/.test(e.message)) throw e; return askOnce(op, params, timeoutMs); });
 const calls = [];   // when the last requests to YouTube were made
-function takeSlot() {
-  const now = Date.now(); while (calls.length && now - calls[0] > 60_000) calls.shift();
-  if (calls.length >= PER_MIN) throw new ApiError(429, 'Music is busy right now. Try again in a few seconds.', 'rate_limited');
-  calls.push(now);
+/** A place among the requests a minute YouTube may be sent. When they are used up for now it waits a few seconds for the next one instead of failing. `spare`: work nobody is waiting for, which leaves half of them free. */
+async function takeSlot(spare = false) {
+  for (const until = Date.now() + 8000; ;) {
+    const now = Date.now(); while (calls.length && now - calls[0] > 60_000) calls.shift();
+    if (calls.length < (spare ? Math.ceil(PER_MIN / 2) : PER_MIN)) { calls.push(now); return; }
+    const free = calls[0] + 60_000 - now; if (spare || now + free > until) throw new ApiError(429, 'Music is busy right now. Try again in a few seconds.', 'rate_limited');
+    await sleep(Math.min(free + 20, 1000));
+  }
 }
-const upstream = (op, params) => { takeSlot(); return ask(op, params); };
+const upstream = async (op, params, spare) => { await takeSlot(spare); return ask(op, params); };
 
 /* ------------------------------------------------------------ tracks */
 /** One helper result → what the app shows. */
@@ -145,50 +159,112 @@ const songView = (d) => {
   };
 };
 const known = new Map();   // id → song: what the server itself got from YouTube Music (what is shown as "listening to" comes from here, never from a client)
+// Charts and videos come with a still from the video; the song's real album cover is looked up by the helper, which sends the ones that took longer afterwards.
+const covers = new Map();   // song id → its album cover
+function gotCovers(found) {
+  for (const [id, url] of Object.entries(found)) { const art = artUrl(url); if (!art || !TRACK_ID.test(id)) continue; if (covers.size > 8000) covers.delete(covers.keys().next().value); covers.set(id, art); if (known.has(id)) known.get(id).artwork = art; }
+}
+const dress = (t) => (covers.has(t.id) && t.artwork !== covers.get(t.id) ? { ...t, artwork: covers.get(t.id) } : t);
 const remember = (t) => { known.delete(t.id); known.set(t.id, t); if (known.size > 8000) known.delete(known.keys().next().value); return t; };
 const views = (list) => (Array.isArray(list) ? list : []).map(songView).filter(Boolean).map(remember);
 
-const cached = new Map();
+/* What was fetched is kept. Past its time it is still handed out at once while a new copy is fetched behind the scenes, so nobody waits for a list that was here a moment ago (and when
+ * YouTube Music can't be reached there is still music to show). The charts also go in a file, so a restarted server has them from the first second. */
+const OLD = 7 * 86400_000;   // past this it is not shown anymore
+const cached = new Map(); const loading = new Map();   // loading: asked for twice at the same time, a thing is fetched once
+/** `ttl`: how long a value is fresh, or a function of the value. */
 async function memo(key, ttl, load) {
-  const hit = cached.get(key); if (hit && Date.now() - hit.at < ttl) return hit.value;
-  const value = await load();
-  if (cached.size > 400) cached.clear();
-  cached.set(key, { at: Date.now(), value });
-  return value;
+  const hit = cached.get(key); const fresh = typeof ttl === 'function' ? ttl : () => ttl;
+  if (hit && Date.now() - hit.at < fresh(hit.value)) return hit.value;
+  let p = loading.get(key);
+  if (!p) {
+    p = Promise.resolve().then(load).then((value) => {
+      cached.delete(key); cached.set(key, { at: Date.now(), value }); if (cached.size > 600) cached.delete(cached.keys().next().value);
+      if (key === 'categories') keepOnDisk(); return value;
+    }).finally(() => loading.delete(key));
+    p.catch(() => {}); loading.set(key, p);
+  }
+  return hit && Date.now() - hit.at < OLD ? hit.value : p;
 }
 /* Long lists, a page at a time: what has been fetched of a chart or a search so far is kept, and only asking past its end fetches more.
  * Songs already in the list are dropped, so pages never repeat one. */
-const lists = new Map();   // key → { tracks, seen, more, page, at, busy }
-async function grow(key, ttl, want, fetchPage) {
-  let L = lists.get(key);
-  if (!L || Date.now() - L.at > ttl) { if (lists.size > 80) lists.delete(lists.keys().next().value); L = { tracks: [], seen: new Set(), more: true, page: 0, at: Date.now(), busy: null }; lists.set(key, L); }
-  while (L.tracks.length < want && L.more) {
-    L.busy ||= fetchPage(L.page).then(({ tracks, more }) => {
-      for (const t of views(tracks)) if (!L.seen.has(t.id)) { L.seen.add(t.id); L.tracks.push(t); }
-      L.page++; L.more = !!more && L.page < 50;
-    }).finally(() => { L.busy = null; });
-    await L.busy;
+const lists = new Map();   // key → { tracks, seen, more, page, at, busy, fails, failed }
+const blank = () => ({ tracks: [], seen: new Set(), more: true, page: 0, at: Date.now(), busy: null, fails: 0, failed: null });
+const addTo = (L, tracks) => { for (const t of tracks) if (!L.seen.has(t.id)) { L.seen.add(t.id); L.tracks.push(t); } };
+/** Fetches pages until the list has `want` songs. A page that won't load doesn't cost the songs that are there: it is tried once more by whoever asks next, then passed over. */
+async function fill(L, want, fetchPage) {
+  for (let n = 0; n < 5 && L.tracks.length < want && L.more; n++) {
+    L.busy ||= fetchPage(L.page).then(({ tracks, more }) => { addTo(L, views(tracks)); L.page++; L.fails = 0; L.failed = null; L.more = !!more && L.page < 50; }).finally(() => { L.busy = null; });
+    try { await L.busy; } catch (e) {
+      if (!L.tracks.length) throw e;
+      L.failed = e; if (++L.fails >= 2) { L.fails = 0; L.page++; L.more = L.page < 50; }
+      break;
+    }
   }
   return L;
 }
+async function grow(key, ttl, want, fetchPage) {
+  let L = lists.get(key); const age = L ? Date.now() - L.at : 0;
+  if (L && !L.busy && age > (L.tracks.length ? OLD : key.startsWith('s:') ? 60_000 : 15_000)) { lists.delete(key); L = null; }   // (nothing found is not believed for long: a chart is never really empty)
+  if (L?.tracks.length && age > ttl && !(Date.now() - L.renewed < 60_000)) {   // out of date: shown as it is, and replaced once the new one is here
+    L.renewed = Date.now(); const next = blank();
+    fill(next, Math.min(want, 100), (page) => fetchPage(page, true)).then(() => { if (next.tracks.length) { lists.set(key, next); keepOnDisk(); } }).catch(() => {});
+  }
+  if (!L) { if (lists.size > 120) lists.delete(lists.keys().next().value); L = blank(); lists.set(key, L); }
+  const had = L.tracks.length;
+  try { await fill(L, want, fetchPage); } catch (e) { if (lists.get(key) === L) lists.delete(key); throw e; }
+  if (L.tracks.length > had && key.startsWith('c:')) keepOnDisk();
+  return L;
+}
+const DISK = path.join(DATA_DIR, 'music-cache.json'); let diskTimer = null;
+function keepOnDisk() {
+  diskTimer ||= setTimeout(() => {
+    diskTimer = null;
+    const charts = [...lists].filter(([k, L]) => k.startsWith('c:') && L.tracks.length).map(([k, L]) => { const whole = L.tracks.length <= 120; return [k, { at: L.at, page: whole ? L.page : 1, more: whole ? L.more : true, tracks: L.tracks.slice(0, 120).map(dress) }]; });
+    const json = JSON.stringify({ categories: cached.get('categories') || null, charts });
+    fs.promises.writeFile(`${DISK}.tmp`, json).then(() => fs.promises.rename(`${DISK}.tmp`, DISK)).catch(() => { /* only a head start: without it the charts are fetched again */ });
+  }, 4000);
+  diskTimer.unref();
+}
+function loadFromDisk() {
+  try {
+    const d = JSON.parse(fs.readFileSync(DISK, 'utf8'));
+    if (d.categories?.value?.length && !cached.has('categories')) cached.set('categories', d.categories);
+    for (const [k, c] of d.charts || []) { if (lists.has(k)) continue; const L = { ...blank(), at: Number(c.at) || 0, page: c.page || 1, more: !!c.more }; addTo(L, views(c.tracks)); if (L.tracks.length) lists.set(k, L); }
+  } catch { /* none yet */ }
+}
+/** When the helper has started: the categories, the top charts and the first genres are fetched, so the first person to open the Music page finds them there. (Not in the self-tests, unless they ask.) */
+let warmedUp = false;
+async function warmUp() {
+  if (warmedUp || (process.env.ORATE_SELFTEST && ENV.MUSIC_WARM !== '1')) return; warmedUp = true;
+  const quietly = (p) => p.catch(() => []);
+  await quietly(chartList('top', 60)); const cats = await quietly(categories()); await quietly(chartList('trending', 60));
+  for (const c of cats.filter((x) => x.group === 'genre').slice(0, 6)) { await sleep(3000); await quietly(chartList(c.key, 40)); }
+}
 const SEARCH_TIERS = [40, 200];   // YouTube Music has no "next page" for a search: the second ask is a longer one (the repeats are dropped)
-const searchList = (q, want) => grow(`s:${q.toLowerCase()}`, 10 * 60_000, want, async (page) => {
-  const found = await upstream('search', { q, limit: SEARCH_TIERS[page] });
+const searchList = (q, want) => grow(`s:${q.toLowerCase()}`, 10 * 60_000, want, async (page, spare) => {
+  if (page >= SEARCH_TIERS.length) return { tracks: [], more: false };
+  const found = await upstream('search', { q, limit: SEARCH_TIERS[page] }, spare);
   return { tracks: found, more: page + 1 < SEARCH_TIERS.length && found.length >= SEARCH_TIERS[page] * 0.8 };
 });
 const searchArtists = (q) => memo(`sa:${q.toLowerCase()}`, 10 * 60_000, async () => (await upstream('artists', { q })).filter((a) => a && REF_ID.test(String(a.id))).slice(0, 5).map((a) => ({ id: String(a.id), name: String(a.name || '').slice(0, 100), avatar: artUrl(a.avatar) })));
 const KEY = /^[a-z0-9-]{1,60}$/;
-const categories = () => memo('categories', 6 * 3600_000, async () => (await upstream('categories')).filter((c) => c && KEY.test(c.key)).map((c) => ({ key: c.key, name: String(c.name || c.key).slice(0, 40), group: c.group === 'genre' || c.group === 'mood' ? c.group : 'chart' })));
+/** The charts, genres and moods. Now and then YouTube Music answers without the genres: that is asked again soon, and the list from before stays meanwhile. */
+const categories = () => memo('categories', (list) => (list.length > 2 ? 6 * 3600_000 : 30_000), async () => {
+  const list = (await upstream('categories')).filter((c) => c && KEY.test(c.key)).map((c) => ({ key: c.key, name: String(c.name || c.key).slice(0, 40), group: c.group === 'genre' || c.group === 'mood' ? c.group : 'chart' }));
+  const before = cached.get('categories')?.value || []; return list.length > 2 || before.length <= 2 ? list : before;
+});
 function chartList(key, want) {
   if (!KEY.test(key)) throw notFound('Unknown category');
-  return grow(`c:${key}`, 30 * 60_000, want, async (page) => { const r = await upstream('category', { key, page }); return Array.isArray(r) ? { tracks: r, more: false } : { tracks: r?.tracks, more: !!r?.more }; });
+  return grow(`c:${key}`, 30 * 60_000, want, async (page, spare) => { const r = await upstream('category', { key, page }, spare); return Array.isArray(r) ? { tracks: r, more: false } : { tracks: r?.tracks, more: !!r?.more }; });
 }
-/** `?offset=&limit=` of a growing list → the page, and whether there is more after it. */
+/** `?offset=&limit=` of a growing list → the page, whether there is more after it, and where the next one starts. */
 async function pageOf(req, load, size) {
   const offset = clamp(req.query.offset, 0, 5000, 0); const n = clamp(req.query.limit, 1, 100, size);
-  const L = await load(offset + n);
-  if (L.more && L.tracks.length < offset + 2 * n) load(offset + 2 * n).catch(() => {});   // the next page, fetched while this one is looked at, so scrolling on doesn't wait
-  return { tracks: L.tracks.slice(offset, offset + n), hasMore: L.tracks.length > offset + n || L.more };
+  const L = await load(offset + n); const tracks = L.tracks.slice(offset, offset + n).map(dress);
+  if (!tracks.length && L.failed) throw L.failed;   // (asked for again, it goes on from there)
+  if (L.more && !L.failed && L.tracks.length < offset + 2 * n) load(offset + 2 * n).catch(() => {});   // the next page, fetched while this one is looked at, so scrolling on doesn't wait
+  return { tracks, hasMore: L.tracks.length > offset + n || L.more, next: offset + tracks.length };
 }
 async function trackInfo(id) {
   if (known.has(id)) return known.get(id);
@@ -282,7 +358,7 @@ function guessQuery({ genre, era, artist }) {
   return genre || era ? `${genre ? `${genre} ` : ''}${era ? `${era} ` : ''}hits` : null;
 }
 /** The songs of the best playlist YouTube Music has for a search (a genre and/or an era keep to their topic there). Kept for half an hour. */
-const playlistSongs = (q) => memo(`ps:${q.toLowerCase()}`, 30 * 60_000, async () => views(await upstream('playlist_songs', { q, limit: 200 })));
+const playlistSongs = (q) => memo(`ps:${q.toLowerCase()}`, (list) => (list.length ? 30 * 60_000 : 60_000), async () => views(await upstream('playlist_songs', { q, limit: 200 })));
 /** The songs a round draws from, most popular first: an artist's own list of their songs, YouTube Music's own playlists of a genre, the best playlist for
  *  the genre and/or era ("Phonk 2020s"), else a song search (or the top chart when everything is open). */
 async function guessPool(pick, want) {
@@ -327,6 +403,7 @@ const highlightOf = (t) => memo(`hl:${t.id}`, 24 * 3600_000, async () => {
 });
 
 export function mountMusic(r, { h, limit, getChannel }) {
+  loadFromDisk();
   r.get('/music/search', limit('musicq', 60, 60_000, (req) => req.user.id), h(async (req, res) => {
     needEnabled();
     const q = String(req.query.q || '').trim().slice(0, 100);
@@ -355,18 +432,23 @@ export function mountMusic(r, { h, limit, getChannel }) {
   r.get('/music/charts/:key', limit('musicchart', 40, 60_000, (req) => req.user.id), h(async (req, res) => {
     needEnabled();
     const key = String(req.params.key);
-    if (key !== 'top' && key !== 'trending' && !(await categories()).some((c) => c.key === key)) throw notFound('Unknown category');
+    if (key !== 'top' && key !== 'trending') { const cats = await categories(); if (!cats.some((c) => c.key === key) && (cats.length > 2 || !/^[gm]-/.test(key))) throw notFound('Unknown category'); }   // (a list without genres is a hiccup: the helper knows)
     res.json({ key, ...await pageOf(req, (want) => chartList(key, want), 60) });
+  }));
+  /** Album covers that were still being looked up when a list was sent: ?ids=a,b,c → { covers: { a: url } }, the ones that are there now. */
+  r.get('/music/covers', limit('musiccovers', 60, 60_000, (req) => req.user.id), h(async (req, res) => {
+    const ids = String(req.query.ids || '').split(',').slice(0, 120).filter((id) => covers.has(id));
+    res.json({ covers: Object.fromEntries(ids.map((id) => [id, covers.get(id)])) });
   }));
   r.get('/music/artists/:id', limit('musicpage', 60, 60_000, (req) => req.user.id), h(async (req, res) => {
     needEnabled();
     const id = String(req.params.id); if (!REF_ID.test(id)) throw bad('Unknown artist');
-    res.json({ artist: await artist(id) });
+    const a = await artist(id); res.json({ artist: { ...a, songs: a.songs.map(dress) } });
   }));
   r.get('/music/albums/:id', limit('musicpage', 60, 60_000, (req) => req.user.id), h(async (req, res) => {
     needEnabled();
     const id = String(req.params.id); if (!REF_ID.test(id)) throw bad('Unknown album');
-    res.json({ album: await album(id) });
+    const a = await album(id); res.json({ album: { ...a, tracks: a.tracks.map(dress) } });
   }));
 
   /* ---- your playlists */

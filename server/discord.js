@@ -11,6 +11,7 @@ import WebSocket from 'ws';
 import sharp from 'sharp';
 import { db, save, ENV, UPLOAD_DIR, newId, emitTo, audienceOf, messageView, storeUpload, restoreUpload, removeUpload, audit, bad, can, serverView, serverAudience, sanitizeOverwrites, relatedUserIds, publicUser, selfUser, discordOf } from './core.js';
 import { hooks, postMessage } from './messages.js';
+import { warmUpload } from './media.js';
 
 const TOKEN = (ENV.DISCORD_BOT_TOKEN || '').trim();
 export const discordOn = !!TOKEN;
@@ -250,6 +251,24 @@ const accountCodes = new Map();   // one-time codes: code -> { userId, at }
 const ACCOUNT_TTL = 10 * 60_000;
 const SNOWFLAKE = /^\d{15,22}$/; const AVATAR_HASH = /^(a_)?[0-9a-f]{32}$/;
 const accountAvatar = (id, hash) => (AVATAR_HASH.test(String(hash)) ? `https://cdn.discordapp.com/avatars/${id}/${hash}.${hash.startsWith('a_') ? 'gif' : 'png'}?size=128` : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(id) >> 22n) % 6n)}.png`);
+const faces = new Map();   // Discord user id → { at, url }: pictures looked up lately
+/** The address of the profile picture a Discord account has right now (the one kept with a message or a linked account stops working when they change it). Null when Discord can't be asked. */
+export async function currentAvatar(id) {
+  if (!TOKEN || !SNOWFLAKE.test(String(id))) return null;
+  const hit = faces.get(id); if (hit && Date.now() - hit.at < 3600_000) return hit.url;
+  const du = await rest('GET', `/users/${id}`);
+  const url = accountAvatar(id, du.avatar);
+  if (faces.size > 2000) faces.clear();
+  faces.set(id, { at: Date.now(), url }); refreshAccount(du);
+  return url;
+}
+/** A linked account's name and picture as Discord says they are now. */
+function refreshAccount(du) {
+  const u = Object.values(db.users).find((x) => x.discord?.id === du.id); if (!u) return;
+  const now = { username: String(du.username || u.discord.username).slice(0, 40), name: String(du.global_name || du.username || u.discord.name).slice(0, 40), avatar: accountAvatar(du.id, du.avatar) };
+  if (Object.keys(now).every((k) => u.discord[k] === now[k])) return;
+  Object.assign(u.discord, now); save(); announce(u);
+}
 /** The Orata account a Discord account is linked to and lets others see, or null. */
 const accountOwner = (discordId) => Object.values(db.users).find((u) => u.discord?.id === discordId && u.discord.show !== false && !u.deleted && !u.terminated) || null;
 /** Tells the person's other devices, and everyone who can see them, that their link changed. */
@@ -569,7 +588,7 @@ async function download(a) {
     const buf = Buffer.from(await res.arrayBuffer()); if (!buf.length || buf.length > MAX_FILE) return null;
     const ext = path.extname(String(a.filename || '')).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 10);
     const id = newId(); const type = String(a.content_type || 'application/octet-stream').split(';')[0].slice(0, 100);
-    await storeUpload(id + ext, type, buf);
+    await storeUpload(id + ext, type, buf); if (type.startsWith('image/')) warmUpload(id + ext);
     return { id, url: `/uploads/${id}${ext}`, name: String(a.filename || 'file').replace(/^SPOILER_/, '').slice(0, 200), size: buf.length, type, ...(a.width ? { width: a.width, height: a.height } : {}), spoiler: /^SPOILER_/.test(a.filename || '') };
   } catch { return null; }
 }
@@ -603,6 +622,7 @@ async function mirrorIn(chId, l, d) {
   if (links()[chId] !== l) return;   // unlinked while the files were downloading
   if (!content.trim() && !attachments.length && !gif && !sticker) return save();   // polls aren't mirrored
   const ref = d.message_reference?.message_id && pairByDiscord(l, d.message_reference.message_id);
+  refreshAccount(d.author);   // (they may have changed their name or picture since they linked)
   const linked = accountOwner(d.author.id);   // someone who linked their Discord account (and lets it show): their Orata account is named too
   const msg = postMessage(ch, orbit, { content: content.trim().slice(0, 4000), attachments, gif, sticker, replyTo: ref?.o || null, bridge: { id: d.author.id, name: nameOf(d), avatar: avatarOf(d, l.guildId), ...(linked ? { orata: { username: linked.username, displayName: linked.displayName } } : {}) } });
   remember(l, { o: msg.id, d: [d.id], in: true });

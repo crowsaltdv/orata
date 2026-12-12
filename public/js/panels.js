@@ -4,7 +4,7 @@ import { state, set, useSel, getChannel, dmName, dmUserId, openContext, openModa
 import { Icon } from '/js/icons.js';
 import { Avatar, Empty, Spinner, IconBtn } from '/js/ui.js';
 import { api } from '/js/api.js';
-import { jumpToMessage, pinMessage } from '/js/actions.js';
+import { jumpToMessage, visitMessage, warmMessage, pinMessage } from '/js/actions.js';
 import { openProfile } from '/js/sidebar.js';
 import { ProfileCard, userMenu } from '/js/profile.js';
 import { renderMarkdown, plainPreview } from '/js/markdown.js';
@@ -14,7 +14,7 @@ import { UserName } from '/js/profile-style.js';
 import { ServerTag } from '/js/server-tag.js';
 
 /* ------------------------------------------------------------------ members */
-const MemberRow = memo(function MemberRow({ id, serverId, groupColor }) {
+const MemberRow = memo(function MemberRow({ id, serverId, lazy }) {
   const u = useSel((s) => s.users[id]);
   const nick = useSel((s) => s.servers[serverId]?.members.find((m) => m.id === id)?.nick);
   const color = useSel((s) => roleColor(serverId, id));
@@ -23,7 +23,7 @@ const MemberRow = memo(function MemberRow({ id, serverId, groupColor }) {
   if (!u) return null;
   const off = u.status === 'offline';
   return html`<button type="button" class=${cx('member-row', off && 'off')} onClick=${(e) => openProfile(id, e.currentTarget)} onContextMenu=${(e) => openContext(e, userMenu(id, serverId))}>
-    <${Avatar} user=${u} size=${34} status=${u.status} />
+    <${Avatar} user=${u} size=${34} status=${u.status} lazy=${lazy} />
     <span class="mr-text"><span class="mr-name" style=${color ? { color } : null}><${UserName} user=${u} text=${nick || u.displayName} />${u.tag ? html`<${ServerTag} tag=${u.tag} />` : null}${owner ? html`<${Icon} name="crown" size=${13} class="crown" />` : null}${timedOut ? html`<span class="timeout-ico" title=${t('Timed out')}><${Icon} name="clock" size=${13} /></span>` : null}${u.bot ? html`<span class="bot-tag">APP</span>` : null}</span>
       ${u.customStatus ? html`<span class="mr-sub">${u.customStatus.emoji} ${u.customStatus.text}</span>` : null}</span>
   </button>`;
@@ -56,7 +56,7 @@ export function MembersPanel({ chId }) {
   return html`<div class="panel-pane members-pane">
     <div class="pane-search"><${Icon} name="search" size=${15} /><input placeholder=${t('Search members')} value=${q} onInput=${(e) => setQ(e.target.value)} />${q ? html`<button type="button" onClick=${() => setQ('')}><${Icon} name="x" size=${14} /></button>` : null}</div>
     <div class="pane-scroll">
-      ${groups.map((g) => html`<div class="member-group" key=${g.key}><h5 style=${g.color ? { color: g.color } : null}>${g.title} — ${g.list.length}</h5>${g.list.map((x) => html`<${MemberRow} key=${x.id} id=${x.id} serverId=${ch.serverId} />`)}</div>`)}
+      ${groups.map((g) => html`<div class="member-group" key=${g.key}><h5 style=${g.color ? { color: g.color } : null}>${g.title} — ${g.list.length}</h5>${g.list.map((x) => html`<${MemberRow} key=${x.id} id=${x.id} serverId=${ch.serverId} lazy=${total > 150} />`)}</div>`)}
       ${!total ? html`<${Empty} icon="users" title="No members found" />` : null}
     </div></div>`;
 }
@@ -71,7 +71,8 @@ export function DmProfilePanel({ chId }) {
 /* ------------------------------------------------------------------ pins */
 function MiniMessage({ m, ch, onJump, actions }) {
   const author = state.users[m.authorId]; const color = ch.serverId ? roleColor(ch.serverId, m.authorId) : null;
-  return html`<div class="mini-msg">
+  const warm = () => warmMessage(m.channelId || ch.id, m.id);   // the pointer is on it: what Jump needs is fetched already
+  return html`<div class="mini-msg" onPointerEnter=${warm} onPointerDown=${warm}>
     <div class="mm-head"><${Avatar} user=${author} size=${24} /><span class="mm-name" style=${color ? { color } : null}>${nameOf(m.authorId, ch.serverId)}</span><span class="mm-time">${formatStamp(m.createdAt, !state.settings.chat.hour24)}</span>
       <span class="mm-acts"><button type="button" class="mm-jump" onClick=${onJump}>${t('Jump')}</button>${actions}</span></div>
     <div class="mm-body msg-content" dangerouslySetInnerHTML=${{ __html: m.content ? renderMarkdown(m.content, { serverId: ch.serverId }) : `<i>${m.gif ? 'GIF' : m.sticker ? 'Sticker' : m.attachments?.length ? `${m.attachments.length} attachment${m.attachments.length > 1 ? 's' : ''}` : ''}</i>` }}></div>
@@ -112,7 +113,7 @@ export function SearchPanel({ chId }) {
       ${['image', 'file', 'link', 'gif', 'pin'].map((h) => html`<button type="button" class=${cx(has === h && 'on')} onClick=${() => setHas(has === h ? '' : h)}>has: ${h}</button>`)}</div>
     <div class="pane-scroll">
       ${loading && !res ? html`<div class="pk-center"><${Spinner} /></div>` : null}
-      ${res ? html`<div class="search-count">${res.total} ${res.total === 1 ? t('result') : t('results')}</div>${res.results.map((m) => { const c = getChannel(m.channelId); return html`<div class="search-hit" key=${m.id}>${scope === 'server' && c ? html`<div class="sh-ch"># ${c.name}</div>` : null}<${MiniMessage} m=${m} ch=${c || ch} onJump=${() => { if (c && c.id !== state.route.channelId) { import('/js/store.js').then((s) => s.goChannel(c.serverId, c.id)); } jumpToMessage(m.channelId, m.id); }} /></div>`; })}`
+      ${res ? html`<div class="search-count">${res.total} ${res.total === 1 ? t('result') : t('results')}</div>${res.results.map((m) => { const c = getChannel(m.channelId); return html`<div class="search-hit" key=${m.id}>${scope === 'server' && c ? html`<div class="sh-ch"># ${c.name}</div>` : null}<${MiniMessage} m=${m} ch=${c || ch} onJump=${() => visitMessage(m.channelId, m.id)} /></div>`; })}`
         : !loading ? html`<${Empty} icon="search" title=${t('Search this conversation')}>${t('Find messages by keyword, or filter by attachments and links.')}<//>` : null}
     </div></div>`;
 }

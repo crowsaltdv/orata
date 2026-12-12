@@ -1,6 +1,6 @@
 // Orata — shared UI primitives: avatars, buttons, form controls, modals, menus, popovers, toasts, tooltips.
 import { html, cx, useState, useEffect, useRef, useLayoutEffect, useCallback, memo, clamp, hexToHsv, hsvToHex, avatarColor, uid } from '/js/lib.js';
-import { thumb } from '/js/lite.js';
+import { small } from '/js/lite.js';
 import { state, set, useSel, closeModal, closeContext, closePopover, dismissToast, openModal, toast, nameOf } from '/js/store.js';
 import { Icon, Logo } from '/js/icons.js';
 import { STATUS_META } from '/js/defaults.js';
@@ -60,20 +60,32 @@ export function Faces({ ids, max = 5, size = 22, tip = (n) => n, serverId, class
     ${more > 0 ? html`<span class="face-more" data-tip=${ids.slice(max).map((id) => nameOf(id, serverId)).join(', ')}>+${more}</span>` : null}
   </div>`;
 }
-export function Avatar({ user, userId, src, name, size = 40, status, class: c, onClick, onContextMenu, speaking, title, square, children }) {
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+const widthFor = (size) => (size * DPR > 110 ? 256 : 96);
+/** A small picture: its light copy first, then the picture itself, then both again a little later (a moment without internet shouldn't cost someone their face until the page is
+ *  reloaded). `fallback` shows meanwhile. `direct`: the picture itself first (one that is small and quick where it is), the copy when that fails. The rest goes on the <img>. */
+export function Pic({ url, w = 96, fallback = null, lazy, direct, onBroken, ...rest }) {
+  const [tried, setTried] = useState({ url, n: 0 }); const n = tried.url === url ? tried.n : 0;
+  const copy = small(url, w); const tries = copy === url ? [url, null, url, null, url, null] : direct ? [url, copy, null, url, copy, null] : [copy, url, null, copy, url, null];   // null: wait
+  const src = url ? tries[n] : null; const waiting = !!url && !src && n < tries.length - 1;
+  useEffect(() => {
+    if (!waiting) return undefined;
+    const id = setTimeout(() => setTried({ url, n: n + 1 }), n < 3 ? 6000 : 40_000); return () => clearTimeout(id);
+  }, [url, n, waiting]);
+  useEffect(() => { if (!src && url) onBroken?.(); }, [src]);
+  return src ? html`<img alt="" draggable=${false} loading=${lazy ? 'lazy' : 'eager'} decoding=${lazy ? 'async' : 'sync'} referrerpolicy="no-referrer" ...${rest} src=${src} onError=${() => setTried({ url, n: n + 1 })} />` : fallback;
+}
+export function Avatar({ user, userId, src, name, size = 40, status, class: c, onClick, onContextMenu, speaking, title, square, lazy, children }) {
   const u = user || (userId ? state.users[userId] : null);
-  const url = thumb(src !== undefined ? src : u?.avatar, size > 64 ? 256 : 96);   // Lite mode: a smaller copy
+  const url = src !== undefined ? src : u?.avatar;
   const id = u?.id || name || '0';
-  const [broken, setBroken] = useState(false);
-  useEffect(() => setBroken(false), [url]);
   const letter = (name || u?.displayName || '?').trim().slice(0, 1).toUpperCase();
   const stSize = Math.max(8, Math.round(size * 0.3));
   const bg = u?.avatarBg ? `linear-gradient(${u.avatarBg.angle}deg, ${u.avatarBg.a}, ${u.avatarBg.b})` : avatarColor(id);   // each account's own random gradient
+  const plain = u?.bot || !(url !== undefined && url === null && name && !u) ? html`<span class="av-default" style=${{ background: bg }}><${Logo} size=${Math.round(size * 0.62)} bg="rgba(255,255,255,.92)" /></span>`
+    : html`<span class="av-default letter" style=${{ background: bg, fontSize: size * 0.44 + 'px' }}>${letter}</span>`;
   return html`<span class=${cx('avatar', square && 'square', speaking && 'speaking', onClick && 'clickable', c)} style=${{ width: size + 'px', height: size + 'px', '--av': size + 'px' }} onClick=${onClick} onContextMenu=${onContextMenu} title=${title}>
-    ${url && !broken
-      ? html`<img src=${url} alt="" draggable=${false} loading="lazy" onError=${() => setBroken(true)} />`
-      : u?.bot || !(url !== undefined && url === null && name && !u) ? html`<span class="av-default" style=${{ background: bg }}><${Logo} size=${Math.round(size * 0.62)} bg="rgba(255,255,255,.92)" /></span>`
-        : html`<span class="av-default letter" style=${{ background: bg, fontSize: size * 0.44 + 'px' }}>${letter}</span>`}
+    ${url ? html`<${Pic} url=${url} w=${widthFor(size)} lazy=${lazy} fallback=${plain} />` : plain}
     ${status ? html`<${StatusDot} status=${status} size=${stSize} class="av-status" />` : null}
     ${children}
   </span>`;
@@ -83,10 +95,9 @@ export const UserAvatar = memo(function UserAvatar({ userId, size = 40, showStat
   return html`<${Avatar} user=${u} size=${size} status=${showStatus ? u?.status || 'offline' : undefined} ...${rest} />`;
 });
 export function ServerIcon({ server, size = 48, class: c }) {
-  const [broken, setBroken] = useState(false);
   const acr = (server?.name || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 3);
   return html`<span class=${cx('server-icon', c)} style=${{ width: size + 'px', height: size + 'px', fontSize: Math.round(size * (acr.length > 2 ? 0.28 : 0.36)) + 'px' }}>
-    ${server?.icon && !broken ? html`<img src=${server.icon} alt="" draggable=${false} onError=${() => setBroken(true)} />` : html`<span class="acr">${acr}</span>`}
+    <${Pic} url=${server?.icon} w=${widthFor(size)} fallback=${html`<span class="acr">${acr}</span>`} />
   </span>`;
 }
 

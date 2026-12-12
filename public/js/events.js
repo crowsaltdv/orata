@@ -3,9 +3,9 @@ import { state, set, rebuildIndex, addUsers, getChannel, toast, go, parseRoute, 
 import { api, gateway, hooks } from '/js/api.js';
 import { ls, lsRemove, cmpId } from '/js/lib.js';
 import { DEFAULT_SETTINGS, deepMerge, migrateSettings } from '/js/defaults.js';
-import { mapMessage, patchEntry, applyReaction, loadMessages, ackChannel } from '/js/actions.js';
+import { mapMessage, patchEntry, applyReaction, forgetAround, forgetChats, visitMessage, ackChannel } from '/js/actions.js';
 import { playSound, startRing, stopRing } from '/js/sound.js';
-import { stopMusic } from '/js/music.js';
+import { stopMusic, takeConfig } from '/js/music.js';
 import { ensurePost } from '/js/forum.js';
 
 /* ------------------------------------------------------------ session */
@@ -32,7 +32,7 @@ export async function startSession(token) {
 }
 /** Forgets everything about the signed-in account in memory (not on the device's account list). */
 function clearSession() {
-  stopMusic({ silent: true });
+  stopMusic({ silent: true }); forgetChats();
   gateway.disconnect(); lsRemove('token');
   set({
     token: null, phase: 'auth', gated: false, verifyDismissed: false, me: null, users: {}, servers: {}, dms: {}, relationships: {}, channelIndex: {}, msgs: {}, reads: {}, lastMsg: {}, typing: {}, viewers: {},
@@ -119,16 +119,16 @@ function bootstrap(d) {
   if (!Object.keys(remote).length) updateSettings({}, { sync: true });
   rebuildIndex();
   // a link to a forum post: it isn't in the channel list, so fetch it and go there once we know it
-  const deep = parseRoute(location.pathname);
-  if (deep.view === 'channel' && deep.channelId && servers[deep.serverId] && !servers[deep.serverId].channels.some((c) => c.id === deep.channelId)) ensurePost(deep.channelId).then((p) => { if (p && p.serverId === deep.serverId) go({ view: 'channel', serverId: p.serverId, channelId: p.id }); });
+  const deep = parseRoute(location.pathname); const linked = /^\d{6,20}$/.exec(new URLSearchParams(location.search).get('m') || '')?.[0];   // …?m=<id>: a link to one message
+  if (deep.view === 'channel' && deep.channelId && servers[deep.serverId] && !servers[deep.serverId].channels.some((c) => c.id === deep.channelId)) ensurePost(deep.channelId).then((p) => { if (p && p.serverId === deep.serverId) { go({ view: 'channel', serverId: p.serverId, channelId: p.id }); if (linked) visitMessage(p.id, linked); } });
   const r = resolveRoute(state.route.view === 'login' || state.route.view === 'register' || state.route.view === 'boot' ? parseRoute(location.pathname + location.search) : state.route);
   if (r.view !== 'verify' && (!reconnect || !getChannel(state.route.channelId))) go(r.view === 'login' || r.view === 'register' ? { view: 'friends', serverId: '@me', channelId: null } : r, { replace: true });
-  if (reconnect) { // re-sync whatever is on screen after a dropped connection
-    for (const chId of Object.keys(state.msgs)) if (state.msgs[chId].loaded) loadMessages(chId, { force: true });
-  }
+  // after a dropped connection every chat may have missed something: the one on screen is brought up to date now, the others when they are opened (messagelist.js)
+  if (reconnect) set({ msgs: Object.fromEntries(Object.entries(state.msgs).map(([id, e]) => [id, e.loaded ? { ...e, stale: true } : e])) });
+  else if (linked && getChannel(deep.channelId)) visitMessage(deep.channelId, linked);
   if (state.settings.notif.desktop && 'Notification' in window && Notification.permission === 'default') { /* asked from settings, never on load */ }
 }
-gateway.on('ready', (d) => { bootstrap(d); api.get('/config').then((c) => set({ gifOk: !!c.gifs, musicOk: !!c.music, musicWhy: c.musicWhy || null, watchOk: c.watch !== false, discordOk: !!c.discord, maxUpload: c.maxUpload, turn: !!c.turn, emailVerif: { enabled: !!c.emailVerification?.enabled, required: !!c.emailVerification?.required, smtp: !!c.emailVerification?.smtp } })).catch(() => {}); });
+gateway.on('ready', (d) => { bootstrap(d); api.get('/config').then((c) => { takeConfig(c); set({ translator: c.translate || null, gifOk: !!c.gifs, watchOk: c.watch !== false, discordOk: !!c.discord, maxUpload: c.maxUpload, turn: !!c.turn, emailVerif: { enabled: !!c.emailVerification?.enabled, required: !!c.emailVerification?.required, smtp: !!c.emailVerification?.smtp } }); }).catch(() => {}); });
 
 /* ------------------------------------------------------------ helpers */
 function isMentioned(m, ch) {
@@ -155,7 +155,7 @@ function notifyMessage(m, ch, mentioned) {
     const author = m.bridge?.name || nameOf(m.authorId, ch.serverId);
     const title = dm ? (ch.type === 'group' ? `${author} · ${dmName(ch)}` : author) : `${author} (#${ch.name}, ${state.servers[ch.serverId]?.name})`;
     try {
-      const note = new Notification(title, { body: previewText(m), icon: m.bridge?.avatar || state.users[m.authorId]?.avatar || '/img/icon-192.png', tag: ch.id, silent: true });
+      const note = new Notification(title, { body: previewText(m), icon: small(m.bridge?.avatar || state.users[m.authorId]?.avatar, 96) || '/img/icon-192.png', tag: ch.id, silent: true });
       note.onclick = () => { window.focus(); go(dm ? { view: 'dm', serverId: '@me', channelId: ch.id } : { view: 'channel', serverId: ch.serverId, channelId: ch.id }); note.close(); };
     } catch { /* ignore */ }
   }
@@ -189,8 +189,9 @@ gateway.on('message_create', ({ message: m, users }) => {
   if (viewing) ackChannel(ch.id);
   notify();
 });
-gateway.on('message_update', ({ message: m }) => mapMessage(m.channelId, m.id, () => m));
+gateway.on('message_update', ({ message: m }) => { forgetAround(m.channelId); mapMessage(m.channelId, m.id, () => m); });
 gateway.on('message_delete', ({ channelId, messageId }) => {
+  forgetAround(channelId);
   const e = state.msgs[channelId]; if (!e) return;
   patchEntry(channelId, { ...e, list: e.list.filter((x) => x.id !== messageId) });
   if (state.lastMsg[channelId] === messageId) { const l = (state.msgs[channelId]?.list || []).slice(-1)[0]; state.lastMsg = { ...state.lastMsg, [channelId]: l?.id || null }; }

@@ -4,10 +4,10 @@
 import { html, useState, useEffect, useRef, cx, copyText } from '/js/lib.js';
 import { state, set, useSel, toast, go, openContext, openModal, closeModal, addUsers } from '/js/store.js';
 import { Icon } from '/js/icons.js';
-import { Spinner, Btn, Field, Modal, MODALS, confirmDialog, Avatar } from '/js/ui.js';
+import { Spinner, Btn, Field, Modal, MODALS, confirmDialog, Avatar, Pic } from '/js/ui.js';
 import { api } from '/js/api.js';
 import { t } from '/js/i18n.js';
-import { music, Cover, Art, clock, Progress } from '/js/music.js';
+import { music, Cover, Art, clock, Progress, patiently } from '/js/music.js';
 import { chooseAndUploadImage } from '/js/imageutil.js';
 import { openVisualizer } from '/js/visualizer.js';
 
@@ -38,7 +38,7 @@ export function AlbumLink({ track }) {
 let loadingLists = null;
 export function ensurePlaylists(force = false) {
   if (state.music.playlists && !force) return Promise.resolve(state.music.playlists);
-  loadingLists ||= api.get('/me/playlists').then((r) => { setMusic({ playlists: r.playlists }); return r.playlists; }).catch((e) => { fail(e); return state.music.playlists || []; }).finally(() => { loadingLists = null; });
+  loadingLists ||= patiently(() => api.get('/me/playlists')).then((r) => { setMusic({ playlists: r.playlists }); return r.playlists; }).catch((e) => { fail(e); return state.music.playlists || []; }).finally(() => { loadingLists = null; });
   return loadingLists;
 }
 export const upsert = (p) => { const list = state.music.playlists || []; setMusic({ playlists: list.some((x) => x.id === p.id) ? list.map((x) => (x.id === p.id ? p : x)) : [...list, p] }); };
@@ -97,9 +97,9 @@ export async function openSongMenu(e, track, { onRemove, extra = [] } = {}) {
 }
 
 export function Mosaic({ covers, image }) {
-  if (image) return html`<span class="pl-mosaic"><img src=${image} alt="" draggable=${false} /></span>`;   // a picture of its own
+  if (image) return html`<span class="pl-mosaic"><${Pic} url=${image} w=${480} /></span>`;   // a picture of its own
   const four = covers.length >= 4;
-  return html`<span class=${cx('pl-mosaic', four && 'four')}>${covers.length ? (four ? covers.slice(0, 4) : covers.slice(0, 1)).map((c, i) => html`<img key=${i} src=${c} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable=${false} />`) : html`<${Icon} name="list" size=${36} sw=${1.5} />`}</span>`;
+  return html`<span class=${cx('pl-mosaic', four && 'four')}>${covers.length ? (four ? covers.slice(0, 4) : covers.slice(0, 1)).map((c, i) => html`<${Pic} key=${i} url=${c} w=${256} direct=${true} lazy=${true} />`) : html`<${Icon} name="list" size=${36} sw=${1.5} />`}</span>`;
 }
 
 /** "Your playlists" on the Music page. */
@@ -146,29 +146,29 @@ function AlbumGrid({ items }) {
 /* ------------------------------------------------------------------ pages */
 const pages = new Map();   // artist and album pages already opened, so going back to one is instant
 function usePage(key, load) {
-  const [data, setData] = useState(() => pages.get(key) || null); const [err, setErr] = useState(null);
+  const [data, setData] = useState(() => pages.get(key) || null); const [err, setErr] = useState(null); const [go2, setGo2] = useState(0);   // go2: counts "Try again"
   useEffect(() => {
     let live = true; setErr(null); const hit = pages.get(key); setData(hit || null);
-    if (!hit) load().then((d) => { pages.set(key, d); if (pages.size > 40) pages.delete(pages.keys().next().value); if (live) setData(d); }, (e) => { if (live) setErr(e.message || t('Couldn’t load this.')); });
+    if (!hit) patiently(load, () => true, () => live).then((d) => { pages.set(key, d); if (pages.size > 40) pages.delete(pages.keys().next().value); if (live) setData(d); }, (e) => { if (live) setErr(e.message || t('Couldn’t load this.')); });
     return () => { live = false; };
-  }, [key]);
-  return [data, err];
+  }, [key, go2]);
+  return [data, err, () => setGo2(go2 + 1)];
 }
-function Status({ err }) {
-  return err ? html`<div class="m-empty"><${Icon} name="alert-circle" size=${28} /><p>${err}</p><button type="button" class="link-btn" onClick=${back}>${t('Go back')}</button></div>` : html`<div class="pk-center"><${Spinner} /></div>`;
+function Status({ err, retry }) {
+  return err ? html`<div class="m-empty"><${Icon} name="alert-circle" size=${28} /><p>${err}</p>${retry ? html`<button type="button" class="link-btn" onClick=${retry}>${t('Try again')}</button>` : null}<button type="button" class="link-btn" onClick=${back}>${t('Go back')}</button></div>` : html`<div class="pk-center"><${Spinner} /></div>`;
 }
 
 /** An artist: picture, numbers, their songs, and their albums, singles and EPs (each opens its own page). */
 export function ArtistView({ id }) {
-  const [data, err] = usePage(`artist:${id}`, () => api.get(`/music/artists/${encodeURIComponent(id)}`).then((r) => r.artist));
+  const [data, err, retry] = usePage(`artist:${id}`, () => api.get(`/music/artists/${encodeURIComponent(id)}`).then((r) => r.artist));
   const [all, setAll] = useState(false); const [more, setMore] = useState(false);
   useEffect(() => { setAll(false); setMore(false); }, [id]);
-  if (!data) return html`<${Status} err=${err} />`;
+  if (!data) return html`<${Status} err=${err} retry=${retry} />`;
   const list = all ? data.songs : data.songs.slice(0, 8);
   const stats = [data.listeners && `${data.listeners} ${t('monthly listeners')}`, data.subscribers && `${data.subscribers} ${t('subscribers')}`].filter(Boolean).join(' · ');
   return html`<div class="ar">
     <header class="ar-head" style=${data.banner ? { '--banner': `url("${data.banner}")` } : null}>
-      <span class="ar-avatar">${data.avatar ? html`<img src=${data.avatar} alt="" referrerpolicy="no-referrer" draggable=${false} />` : html`<${Icon} name="user" size=${54} sw=${1.4} />`}</span>
+      <span class="ar-avatar"><${Pic} url=${data.avatar} w=${480} direct=${true} fallback=${html`<${Icon} name="user" size=${54} sw=${1.4} />`} /></span>
       <div class="ar-info"><small class="m-kicker">${t('Artist')}</small><h1>${data.name}</h1>${stats ? html`<div class="ar-stats">${stats}</div>` : null}
         <div class="ar-actions"><${Btn} variant="primary" icon="play" disabled=${!data.songs.length} onClick=${() => music.playAll(data.songs)}>${t('Play')}<//><${Btn} icon="shuffle" disabled=${!data.songs.length} onClick=${() => music.playAll(data.songs, { shuffle: true })}>${t('Shuffle')}<//></div></div>
     </header>
@@ -183,8 +183,8 @@ export function ArtistView({ id }) {
 
 /** An album: its cover, year, who made it, and its songs in order. */
 export function AlbumView({ id }) {
-  const [data, err] = usePage(`album:${id}`, () => api.get(`/music/albums/${encodeURIComponent(id)}`).then((r) => r.album));
-  if (!data) return html`<${Status} err=${err} />`;
+  const [data, err, retry] = usePage(`album:${id}`, () => api.get(`/music/albums/${encodeURIComponent(id)}`).then((r) => r.album));
+  if (!data) return html`<${Status} err=${err} retry=${retry} />`;
   const meta = [data.year, songs(data.tracks.length), data.duration ? span(data.duration) : null].filter(Boolean).join(' · ');
   return html`<div class="al" style=${data.artwork ? { '--cover': `url("${data.artwork}")` } : null}>
     <header class="al-head"><div class="al-cover"><${Cover} src=${data.artwork} /></div>
@@ -204,9 +204,9 @@ function FindInList({ value, onInput }) {
 
 /** One of your playlists: play or shuffle it, find a song in it, drag songs into a new order, share it, rename or delete it. */
 export function PlaylistView({ id }) {
-  const [data, setData] = useState(null); const [err, setErr] = useState(null); const [q, setQ] = useState('');
-  useEffect(() => { let live = true; setData(null); setErr(null); api.get(`/me/playlists/${encodeURIComponent(id)}`).then((r) => { if (live) setData(r.playlist); }, (e) => { if (live) setErr(e.message); }); return () => { live = false; }; }, [id]);
-  if (!data) return html`<${Status} err=${err} />`;
+  const [data, setData] = useState(null); const [err, setErr] = useState(null); const [q, setQ] = useState(''); const [turn, setTurn] = useState(0);
+  useEffect(() => { let live = true; setData(null); setErr(null); patiently(() => api.get(`/me/playlists/${encodeURIComponent(id)}`), () => true, () => live).then((r) => { if (live) setData(r.playlist); }, (e) => { if (live) setErr(e.message); }); return () => { live = false; }; }, [id, turn]);
+  if (!data) return html`<${Status} err=${err} retry=${() => setTurn(turn + 1)} />`;
   const remove = async (tr) => { try { const r = await api.del(`/me/playlists/${id}/tracks/${encodeURIComponent(tr.id)}`); setData({ ...data, ...r.playlist, tracks: data.tracks.filter((x) => x.id !== tr.id) }); upsert(r.playlist); } catch (e) { fail(e); } };
   const move = async (from, to) => {
     const before = data.tracks; const list = [...before]; const [x] = list.splice(from, 1); list.splice(to, 0, x);
@@ -249,9 +249,9 @@ export function PlaylistView({ id }) {
 /** A playlist someone shared in a chat (`id` = channelId-messageId): play it, shuffle it or save your own copy. Never editable here. */
 export function SharedPlaylistView({ id }) {
   const [chId, mid] = String(id).split('-');
-  const [data, err] = usePage(`shared:${id}`, () => api.get(`/channels/${chId}/messages/${mid}/playlist`).then((r) => { addUsers(r.users); return r.playlist; }));
+  const [data, err, retry] = usePage(`shared:${id}`, () => api.get(`/channels/${chId}/messages/${mid}/playlist`).then((r) => { addUsers(r.users); return r.playlist; }));
   const [q, setQ] = useState(''); const owner = useSel((s) => s.users[data?.ownerId]);
-  if (!data) return html`<${Status} err=${err} />`;
+  if (!data) return html`<${Status} err=${err} retry=${retry} />`;
   const saveCopy = () => savePlaylist(chId, mid);
   const query = q.trim().toLowerCase(); const shown = data.tracks.filter(matches(query));
   return html`<div class="al">

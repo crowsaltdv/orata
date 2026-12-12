@@ -40,6 +40,9 @@ const GUILD_CHANNELS = [
   { id: '2103', type: 0, name: 'off-topic', position: 3 },
   { id: '2104', type: 11, name: 'a thread', position: 0, parent_id: '2001' },
 ];
+const FACE = '123456789012345678'; const faceNow = 'b'.repeat(32);   // a Discord account that changed its picture: the old address is gone
+const BLUE = await sharp({ create: { width: 200, height: 200, channels: 3, background: '#2244ff' } }).png().toBuffer(); const RED = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#ff2211' } }).png().toBuffer();
+let faceLooks = 0;
 const fake = http.createServer((req, res) => {
   const chunks = []; req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
@@ -47,6 +50,12 @@ const fake = http.createServer((req, res) => {
     let body = null; try { body = type.includes('json') ? JSON.parse(raw) : raw.toString('latin1'); } catch { body = raw.toString(); }
     if (u.pathname === '/files/cat.png' || /^\/stickers\/\d+\.png$/.test(u.pathname) || /^\/emojis\/\d+\.png$/.test(u.pathname) || u.pathname.startsWith('/icons/4001/')) { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(PNG); }
     if (/^\/stickers\/\d+\.json$/.test(u.pathname)) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(LOTTIE)); }
+    if (u.pathname === `/avatars/${FACE}/${faceNow}.png`) { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(BLUE); }
+    if (u.pathname.startsWith('/embed/avatars/')) { res.writeHead(200, { 'content-type': 'image/png' }); return res.end(RED); }
+    if (u.pathname === '/away.png') { res.writeHead(302, { location: `${base}/img/icon-192.png` }); return res.end(); }
+    if (u.pathname === '/page.png') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<b>no</b>'); }
+    if (u.pathname.startsWith('/avatars/')) { res.writeHead(404); return res.end(); }
+    if (u.pathname === `/api/users/${FACE}`) { faceLooks++; res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ id: FACE, username: 'face', global_name: 'Face', avatar: faceNow })); }
     calls.push({ method: req.method, path: u.pathname, query: u.search, body, type, auth: req.headers.authorization });
     const json = (v, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)); };
     const p = u.pathname.replace(/^\/api/, '');
@@ -117,6 +126,18 @@ async function main() {
   const acct = put?.body.find((c) => c.name === 'orata-account');
   ok(acct && acct.default_member_permissions === null && JSON.stringify(acct.contexts) === '[0,1]' && acct.options[0].name === 'code', 'sets up /orata-account for everyone, in servers and in DMs with the bot');
   ok((await api('GET', '/config')).body.discord === true, 'Orata says Discord linking is on');
+
+  console.log('\nPictures from Discord');
+  const F = `http://127.0.0.1:${FPORT}`; const ext = (u, w = 96) => fetch(`${base}/ext/${w}?u=${encodeURIComponent(u)}`);
+  const color = async (res) => { const { data: px, info } = await sharp(Buffer.from(await res.arrayBuffer())).removeAlpha().raw().toBuffer({ resolveWithObject: true }); return { w: info.width, r: px[0], b: px[2] }; };
+  let pic = await ext(`${F}/avatars/${FACE}/${faceNow}.png?size=128`); let px = await color(pic);
+  ok(pic.status === 200 && pic.headers.get('content-type') === 'image/webp' && px.w === 96 && px.b > 200, 'a Discord profile picture comes through Orata, as a small copy', `${pic.status} ${JSON.stringify(px)}`);
+  pic = await ext(`${F}/avatars/${FACE}/${'a'.repeat(32)}.png`); px = await color(pic);
+  ok(pic.status === 200 && px.b > 200 && faceLooks === 1, 'one that was changed since (its address is gone) comes back as the current one', JSON.stringify(px));
+  pic = await ext(`${F}/avatars/223456789012345678/${'c'.repeat(32)}.png`); px = await color(pic);
+  ok(pic.status === 200 && px.r > 200, '… and an account Discord says nothing about gets Discord’s default picture', JSON.stringify(px));
+  ok((await Promise.all(['https://example.com/a.png', 'http://cdn.discordapp.com/embed/avatars/0.png', 'https://cdn.discordapp.com.example.com/a.png', 'https://cdn.discordapp.com:8443/a.png', 'file:///etc/passwd', `${base}/img/icon-192.png`, ''].map((u) => ext(u)))).every((x) => x.status === 404), 'no other site is ever fetched');
+  ok((await ext(`${F}/away.png`)).status === 404 && (await ext(`${F}/page.png`)).status === 404 && (await ext(`${F}/embed/avatars/1.png`, 97)).status === 404, '… not by a redirect either, and only pictures at the set sizes are handed out');
 
   console.log('\nLinking');
   const A = await register('alice'); const B = await register('bob');

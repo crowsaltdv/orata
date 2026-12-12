@@ -4,7 +4,7 @@
 import { html, useState, useEffect, copyText, relTime } from '/js/lib.js';
 import { useSel, toast } from '/js/store.js';
 import { Icon } from '/js/icons.js';
-import { Btn, Section, SettingRow, Toggle, confirmDialog } from '/js/ui.js';
+import { Btn, Pic, Section, SettingRow, Toggle, confirmDialog } from '/js/ui.js';
 import { api } from '/js/api.js';
 import { act } from '/js/actions.js';
 import { t } from '/js/i18n.js';
@@ -29,7 +29,7 @@ function DiscordConnection() {
   };
   return html`<${Section} title="Discord" desc=${t('Link your Discord account to your Orata account. It shows on your profile, and next to your messages that come from a Discord channel linked with an Orata one.')}>
     ${link ? html`<div class="conn-card">
-        <img class="conn-av" src=${link.avatar} alt="" referrerpolicy="no-referrer" />
+        <${Pic} class="conn-av" url=${link.avatar} fallback=${html`<span class="conn-ic"><${Icon} name="user" size=${22} /></span>`} />
         <div class="conn-text"><b>${link.name}</b><small>@${link.username} · ${t('linked')} ${relTime(link.at)}</small></div>
         <${Btn} variant="ghost" icon="link" onClick=${start} loading=${busy}>${t('Link another')}<//>
         <${Btn} variant="danger" icon="x" onClick=${unlink}>${t('Unlink')}<//></div>

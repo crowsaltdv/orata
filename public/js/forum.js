@@ -5,11 +5,12 @@
 import { html, useState, useEffect, useRef, cx, relTime } from '/js/lib.js';
 import { state, set, notify, useSel, getChannel, hasChannelPerm, hasPerm, openModal, closeModal, goChannel, addUsers, toast, rebuildIndex, nameOf } from '/js/store.js';
 import { Icon } from '/js/icons.js';
-import { Avatar, Btn, IconBtn, Field, TextInput, Modal, MODALS, Dropdown, Empty, Spinner, confirmDialog } from '/js/ui.js';
+import { Avatar, Pic, Btn, IconBtn, Field, TextInput, Modal, MODALS, Dropdown, Empty, Spinner, confirmDialog } from '/js/ui.js';
 import { api, gateway, upload } from '/js/api.js';
 import { act, errMsg } from '/js/actions.js';
 import { encodeMentions, plainPreview } from '/js/markdown.js';
 import { t } from '/js/i18n.js';
+import { useTranslated } from '/js/translate.js';
 import { currentLook } from '/js/theme-card.js';
 
 /* ------------------------------------------------------------------ the post store: postIndex (every post we know) + postLists (which ones a forum list shows) */
@@ -150,17 +151,17 @@ export function postMenu(post) {
 function PostCard({ post, forum, onOpen }) {
   const tags = (post.tagIds || []).map((id) => forum.tags?.find((x) => x.id === id)).filter(Boolean);
   const owner = useSel((s) => s.users[post.ownerId]);
-  const preview = plainPreview(post.preview, forum.serverId, 180);
+  const preview = plainPreview(useTranslated(post.preview), forum.serverId, 180); const title = useTranslated(post.name);
   const pill = post.status === 'pending' ? html`<span class="app-pill wait">${t('Waiting')}</span>` : post.status === 'denied' ? html`<span class="app-pill no">${t('Denied')}</span>` : null;
   return html`<button type="button" class=${cx('post-card', post.pinned && 'pinned', post.locked && 'locked')} onClick=${onOpen}>
     <div class="pc-main">
-      <h3>${post.pinned ? html`<${Icon} name="pin" size=${15} class="pc-flag" />` : null}${post.locked ? html`<${Icon} name="lock" size=${14} class="pc-flag" />` : null}${pill}<span>${post.name}</span></h3>
+      <h3>${post.pinned ? html`<${Icon} name="pin" size=${15} class="pc-flag" />` : null}${post.locked ? html`<${Icon} name="lock" size=${14} class="pc-flag" />` : null}${pill}<span>${title}</span></h3>
       ${tags.length ? html`<div class="pc-tags">${tags.map((tg) => html`<${TagChip} key=${tg.id} tag=${tg} small=${true} />`)}</div>` : null}
       ${preview ? html`<p class="pc-prev">${preview}</p>` : null}
       <div class="pc-foot"><${Avatar} user=${owner} size=${20} /><b>${nameOf(post.ownerId, forum.serverId)}</b><span>· ${relTime(post.createdAt)}</span><span class="pc-sp"></span>
         <span class="pc-stat"><${Icon} name="message" size=${14} /> ${post.messageCount} ${post.messageCount === 1 ? t('reply') : t('replies')}</span><span class="pc-stat">${t('Active')} ${relTime(post.lastActivity)}</span></div>
     </div>
-    ${post.image ? html`<img class="pc-thumb" src=${post.image} alt="" loading="lazy" draggable=${false} />` : null}
+    ${post.image ? html`<${Pic} class="pc-thumb" url=${post.image} w=${256} />` : null}
   </button>`;
 }
 export function ForumView() {

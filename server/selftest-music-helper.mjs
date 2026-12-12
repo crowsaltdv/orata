@@ -14,6 +14,7 @@ const CATEGORIES = [
   { key: 'BAD KEY!', name: 'Not a usable key', group: 'genre' },
 ];
 
+if (process.env.FAKE_MUSIC_SLOW) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_MUSIC_SLOW)));   // a helper that takes its time to start
 out({ ready: true, version: 'test' });
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let req; try { req = JSON.parse(line); } catch { return; }
@@ -40,6 +41,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   if (req.op === 'category' && req.key === 'g-hip-hop') {   // four pages of 50 (the last song of a page comes again at the start of the next)
     const p = req.page || 0; return reply({ tracks: [...(p ? many('h', p * 50 - 1, 1) : []), ...many('h', p * 50, 50)], more: p < 3 });
   }
+  if (req.op === 'category' && req.key === 'm-chill') return req.page ? refuse('YTMusicServerError: boom', 'upstream') : reply({ tracks: many('c', 0, 50), more: true });   // its later pages don't load
+  if (req.op === 'category' && req.key === 'top') setTimeout(() => out({ covers: { overallhit0: 'https://yt3.googleusercontent.com/real=w400-h400-l90-rj', evilcover01: 'https://evil.example/x.png' } }), 150);   // an album cover that was found after the list was sent
   if (req.op === 'category') return reply(req.key === 'g-pop' ? [song('popsong0001', 'Pop Hit')] : req.key === 'top' ? [song('overallhit0', 'Overall Hit')] : []);
   if (req.op === 'song') return req.videoId === 'deepcut0001' ? reply(song('deepcut0001', 'Deep Cut', { duration: 187000 })) : refuse('YouTube Music has no such track.', 'unavailable');
   if (req.op === 'artist') {

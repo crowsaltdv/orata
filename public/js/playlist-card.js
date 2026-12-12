@@ -5,6 +5,7 @@
 import { html, useState, cx } from '/js/lib.js';
 import { state, useSel } from '/js/store.js';
 import { Icon } from '/js/icons.js';
+import { Pic } from '/js/ui.js';
 import { t } from '/js/i18n.js';
 
 const pages = () => import('/js/music-pages.js'); const player = () => import('/js/music.js');
@@ -19,7 +20,7 @@ export function SongCard({ m }) {
   const add = async (e) => { const r = e.currentTarget.getBoundingClientRect(); (await pages()).openAddMenu({ currentTarget: { getBoundingClientRect: () => r }, stopPropagation() {} }, s); };
   const on = cur && playing;
   return html`<div class=${cx('song-card', cur && 'cur')}>
-    <button type="button" class="sc-art" onClick=${play} aria-label=${on ? t('Pause') : `${t('Play')} ${s.title}`}>${s.artwork ? html`<img src=${s.artwork.replace('=w400-h400', '=w120-h120')} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable=${false} />` : html`<${Icon} name="music" size=${28} />`}
+    <button type="button" class="sc-art" onClick=${play} aria-label=${on ? t('Pause') : `${t('Play')} ${s.title}`}><${Pic} url=${s.artwork?.replace('=w400-h400', '=w120-h120')} w=${256} direct=${true} fallback=${html`<${Icon} name="music" size=${28} />`} />
       <span class="sc-play"><${Icon} name=${on ? 'pause' : 'play'} size=${22} fill=${true} sw=${1} /></span></button>
     <div class="plc-body">
       <small class="plc-kicker"><${Icon} name="music" size=${13} /> ${t('Song')}</small>
@@ -42,7 +43,7 @@ export function PlaylistCard({ m }) {
   const covers = p.image ? [p.image] : p.covers || []; const four = covers.length >= 4;   // (a picture of its own in place of the covers)
   const btn = (key, icon, label, onClick, primary) => html`<button type="button" class=${cx('plc-btn', primary && 'primary')} disabled=${!!busy || gone} onClick=${onClick}><${Icon} name=${busy === key ? 'refresh' : icon} size=${15} fill=${icon === 'play'} sw=${icon === 'play' ? 1 : 2} />${label}</button>`;
   return html`<div class="pl-card">
-    <button type="button" class=${cx('plc-art', four && 'four')} onClick=${open} aria-label=${`${t('Open')} ${p.name}`}>${covers.length ? (four ? covers.slice(0, 4) : covers.slice(0, 1)).map((c, i) => html`<img key=${i} src=${c} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable=${false} />`) : html`<${Icon} name="list-music" size=${36} />`}</button>
+    <button type="button" class=${cx('plc-art', four && 'four')} onClick=${open} aria-label=${`${t('Open')} ${p.name}`}>${covers.length ? (four ? covers.slice(0, 4) : covers.slice(0, 1)).map((c, i) => html`<${Pic} key=${i} url=${c} w=${256} direct=${true} />`) : html`<${Icon} name="list-music" size=${36} />`}</button>
     <div class="plc-body">
       <small class="plc-kicker"><${Icon} name="list-music" size=${13} /> ${t('Playlist')}</small>
       <button type="button" class="plc-name" onClick=${open}>${p.name}</button>

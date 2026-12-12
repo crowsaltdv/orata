@@ -1,9 +1,10 @@
 // Orata — left sidebar: DM list (home) and channel list (server).
-import { html, useState, useMemo, cx, memo, useRef } from '/js/lib.js';
+import { html, useState, useEffect, useMemo, cx, memo, useRef } from '/js/lib.js';
 import { state, useSel, go, goDm, goChannel, openModal, openContext, openPopover, updateSettings, unreadInfo, hasPerm, hasChannelPerm, getChannel, dmName, dmUserId, toast, isMuted } from '/js/store.js';
 import { Icon } from '/js/icons.js';
-import { Avatar, Badge, StatusDot, ServerIcon, confirmDialog, POPOVERS } from '/js/ui.js';
-import { ackChannel, markServerRead, openSettings, act, openDm } from '/js/actions.js';
+import { Avatar, Pic, Badge, StatusDot, ServerIcon, confirmDialog, POPOVERS } from '/js/ui.js';
+import { small, lighter } from '/js/lite.js';
+import { ackChannel, markServerRead, openSettings, act, openDm, warmChannels, warmSoon } from '/js/actions.js';
 import { api } from '/js/api.js';
 import { serverMenu } from '/js/rail.js';
 import { voice } from '/js/voice.js';
@@ -39,9 +40,9 @@ const DmItem = memo(function DmItem({ id, active }) {
   const muted = useSel((s) => !!s.settings.mutedChannels[id]);
   if (!ch) return null;
   const [unread, mentions] = info.split(':'); const isUnread = unread === '1' && !muted;
-  return html`<div class=${cx('dm-item', active && 'active', isUnread && 'unread')} role="button" tabindex="0" onClick=${() => goDm(id)} onKeyDown=${(e) => e.key === 'Enter' && goDm(id)} onContextMenu=${(e) => openContext(e, dmMenu(ch))}>
+  return html`<div class=${cx('dm-item', active && 'active', isUnread && 'unread')} role="button" tabindex="0" onClick=${() => goDm(id)} onKeyDown=${(e) => e.key === 'Enter' && goDm(id)} onPointerEnter=${() => warmSoon(id)} onContextMenu=${(e) => openContext(e, dmMenu(ch))}>
     ${ch.type === 'group'
-      ? html`<span class="group-av">${ch.icon ? html`<img src=${ch.icon} alt="" />` : html`<${Icon} name="users" size=${19} />`}</span>`
+      ? html`<span class="group-av"><${Pic} url=${ch.icon} fallback=${html`<${Icon} name="users" size=${19} />`} /></span>`
       : html`<${Avatar} user=${user} size=${36} status=${user?.status || 'offline'} />`}
     <span class="dm-text">
       <span class="dm-name"><span>${ch.type === 'group' ? names : html`<${UserName} user=${user} />`}</span></span>
@@ -57,6 +58,7 @@ export function DmSidebar() {
   const lastMsg = useSel((s) => s.lastMsg);
   const view = useSel((s) => s.route.view); const chId = useSel((s) => s.route.channelId);
   const sorted = useMemo(() => Object.values(dms).sort((a, b) => cmpId(lastMsg[b.id] || String(b.createdAt * 1000 || 0), lastMsg[a.id] || String(a.createdAt * 1000 || 0))), [dms, lastMsg]);
+  useEffect(() => { warmChannels(sorted.slice(0, 6).map((c) => c.id)); }, [sorted.length]);   // the chats at the top open at once
   const requests = useSel((s) => Object.values(s.relationships).filter((r) => r === 'incoming').length);
   const nav = (v, icon, label, extra) => html`<button type="button" class=${cx('nav-item glass glass-nav', view === v && 'active')} onClick=${() => go(v === 'friends' ? '/channels/@me' : '/' + v)}><${Icon} name=${icon} size=${21} />${label}${extra}</button>`;
   return html`<aside class="sidebar panel" aria-label="Direct messages">
@@ -131,7 +133,7 @@ const ChannelItem = memo(function ChannelItem({ ch, active, serverId, dragging, 
   const isVoice = ch.type === 'voice';
   const click = () => { if (isVoice) { if (!inCall) voice.join(ch.id); } goChannel(serverId, ch.id); };
   return html`<div data-dnd=${ch.id} data-kind="channel">
-    <div class=${cx('ch-item', active && 'active', unread === '1' && muted === '0' && 'unread', muted === '1' && 'muted', inCall && 'in-call', dragging && 'dnd-placeholder')} role="button" tabindex="0" onClick=${click} onKeyDown=${(e) => e.key === 'Enter' && click()} onContextMenu=${(e) => openContext(e, channelMenu(ch))} onPointerDown=${onGrab ? (e) => onGrab(e, 'channel', ch.id) : null}>
+    <div class=${cx('ch-item', active && 'active', unread === '1' && muted === '0' && 'unread', muted === '1' && 'muted', inCall && 'in-call', dragging && 'dnd-placeholder')} role="button" tabindex="0" onClick=${click} onKeyDown=${(e) => e.key === 'Enter' && click()} onPointerEnter=${() => ch.type === 'text' && warmSoon(ch.id)} onContextMenu=${(e) => openContext(e, channelMenu(ch))} onPointerDown=${onGrab ? (e) => onGrab(e, 'channel', ch.id) : null}>
       ${ch.emoji ? html`<span class="ch-icon ch-emoji" aria-hidden="true">${ch.emoji}</span>` : html`<${Icon} name=${isVoice ? 'volume' : ch.type === 'stage' ? 'stage' : ch.type === 'forum' ? (ch.apply ? 'file-text' : 'forum') : ch.private ? 'hash-lock' : 'hash'} size=${19} class="ch-icon" />`}
       <span class="ch-name">${ch.name}</span>
       ${ch.locked ? html`<${Icon} name="lock" size=${13} class="ch-lockmark" data-tip=${t('Locked')} />` : null}
@@ -163,13 +165,17 @@ export function ChannelSidebar() {
     }
     return g;
   }, [server, dnd.layout]);
+  useEffect(() => {   // the channels you are likely to open next (something new in them, or first in the list) are loaded while nothing else is going on
+    if (!server) return; const text = server.channels.filter((c) => c.type === 'text'); const fresh = text.filter((c) => !isMuted(c) && unreadInfo(c.id).unread);
+    warmChannels([...new Set([...fresh, ...text])].slice(0, 6).map((c) => c.id));
+  }, [sid, !!server]);
   const moving = dnd.drag?.id;   // the row being dragged stays in the list as an empty slot
   const hot = dnd.drag?.kind === 'channel' ? dnd.layout?.find((g) => g.ids.includes(moving))?.catId : null;   // a collapsed category the channel would drop into
   if (!server) return null;
   const openMenu = (e) => { e.stopPropagation(); setMenuOpen(true); const rect = e.currentTarget.getBoundingClientRect(); openContext({ clientX: rect.left + 8, clientY: rect.bottom + 6, preventDefault() {}, stopPropagation() {} }, serverMenu(server)); setTimeout(() => setMenuOpen(false), 0); };
   return html`<aside class="sidebar panel" aria-label="Channels">
     <button type="button" class=${cx('sb-header', menuOpen && 'open', server.banner && 'has-banner')} ref=${hdr} onClick=${openMenu}>
-      ${server.banner ? html`<span class="banner" style=${{ backgroundImage: `url("${server.banner}")` }}></span>` : null}
+      ${server.banner ? html`<span class="banner" style=${{ backgroundImage: `url("${small(server.banner, lighter() ? 480 : 960)}")` }}></span>` : null}
       <span class="sbh-name">${server.name}</span><${Icon} name="chevron-down" size=${18} />
     </button>
     <div class=${cx('sb-scroll', dnd.drag && 'dnd', dnd.drag?.kind === 'category' && 'dnd-cats')} ref=${dnd.root} style="padding-top:2px" onContextMenu=${(e) => openContext(e, channelListMenu(server))}>

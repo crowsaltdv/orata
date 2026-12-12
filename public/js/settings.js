@@ -20,6 +20,7 @@ import { VoicePage } from '/js/settings-voice.js';
 import { LayoutPage } from '/js/settings-layout.js';
 import { ConnectionsPage } from '/js/settings-connections.js';
 import { PerformancePage } from '/js/settings-performance.js';
+import { TranslatePage } from '/js/settings-translate.js';
 import { fullLayout } from '/js/layout-data.js';
 import { LANGUAGES, t } from '/js/i18n.js';
 import { resendVerification } from '/js/verify.js';
@@ -238,10 +239,10 @@ const legalPage = (path) => function LegalPage() {
 const NAV = [
   { group: 'User Settings', items: [['desktop', 'download', 'Desktop App'], ['account', 'user', 'My Account'], ['profile', 'smile', 'Profile'], ['connections', 'link', 'Connections']] },
   { group: 'Appearance', items: [['appearance', 'palette', 'Theme'], ['layout', 'grid', 'Layout'], ['wallpaper', 'image', 'Wallpaper'], ['effects', 'cloud-rain', 'Rain & Glass'], ['fonts', 'type', 'Fonts'], ['chat', 'message', 'Chat']] },
-  { group: 'App Settings', items: [['access', 'eye', 'Accessibility'], ['performance', 'bolt', 'Performance'], ['voice', 'mic', 'Voice & Video'], ['notifications', 'bell', 'Notifications'], ['language', 'globe', 'Language & Time'], ['keybinds', 'keyboard', 'Keybinds'], ['privacy', 'shield', 'Privacy & Safety'], ['cloak', 'monitor', 'Cloak'], ['advanced', 'sliders', 'Advanced']] },
+  { group: 'App Settings', items: [['access', 'eye', 'Accessibility'], ['performance', 'bolt', 'Performance'], ['voice', 'mic', 'Voice & Video'], ['notifications', 'bell', 'Notifications'], ['language', 'globe', 'Language & Time'], ['translate', 'languages', 'Translate'], ['keybinds', 'keyboard', 'Keybinds'], ['privacy', 'shield', 'Privacy & Safety'], ['cloak', 'monitor', 'Cloak'], ['advanced', 'sliders', 'Advanced']] },
   { group: 'Policies', items: [['terms', 'file-text', 'Terms of Service'], ['privacy-policy', 'lock', 'Privacy Policy'], ['guidelines', 'heart', 'Community Guidelines']] },
 ];
-const PAGES = { desktop: DesktopPage, account: AccountPage, profile: ProfilePage, connections: ConnectionsPage, appearance: ThemePage, layout: LayoutPage, wallpaper: WallpaperPage, effects: EffectsPage, fonts: FontsPage, chat: ChatPage, access: AccessPage, performance: PerformancePage, voice: VoicePage, notifications: NotificationsPage, language: LanguagePage, keybinds: KeybindsPage, privacy: PrivacyPage, cloak: CloakPage, advanced: AdvancedPage, terms: legalPage('/terms'), 'privacy-policy': legalPage('/privacy'), guidelines: legalPage('/guidelines') };
+const PAGES = { desktop: DesktopPage, account: AccountPage, profile: ProfilePage, connections: ConnectionsPage, appearance: ThemePage, layout: LayoutPage, wallpaper: WallpaperPage, effects: EffectsPage, fonts: FontsPage, chat: ChatPage, access: AccessPage, performance: PerformancePage, voice: VoicePage, notifications: NotificationsPage, language: LanguagePage, translate: TranslatePage, keybinds: KeybindsPage, privacy: PrivacyPage, cloak: CloakPage, advanced: AdvancedPage, terms: legalPage('/terms'), 'privacy-policy': legalPage('/privacy'), guidelines: legalPage('/guidelines') };
 
 export function SettingsHost() {
   const page = useSel((s) => s.settingsPage);

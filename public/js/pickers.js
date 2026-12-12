@@ -81,7 +81,7 @@ function Tile({ item, kind, onPick }) {
     io.observe(v); return () => io.disconnect();
   }, []);
   const tile = html`<button type="button" class=${cx('gif-tile', kind)} style=${kind === 'gifs' ? { height: '100%' } : { aspectRatio: `${p.w} / ${p.h}` }} onClick=${() => onPick(item)} title=${item.title} aria-label=${item.title || 'GIF'}>
-    ${p.mp4 && kind === 'gifs' ? html`<video ref=${ref} src=${p.mp4} muted loop playsinline autoplay preload="metadata"></video>` : html`<img src=${p.url} alt=${item.title} loading="lazy" draggable=${false} />`}
+    ${p.mp4 && kind === 'gifs' ? html`<video ref=${ref} src=${p.mp4} poster=${p.jpg || undefined} muted loop playsinline autoplay preload="auto"></video>` : html`<img src=${p.url} alt=${item.title} decoding="async" draggable=${false} />`}
   </button>`;
   if (kind !== 'gifs') return tile;
   return html`<div class=${cx('gif-tile-wrap', fav && 'fav')} style=${{ aspectRatio: `${p.w} / ${p.h}` }}>${tile}<button type="button" class=${cx('gif-fav', fav && 'on')} aria-label=${fav ? t('Remove from Favorites') : t('Add to Favorites')} data-tip=${fav ? t('Remove from Favorites') : t('Add to Favorites')} onClick=${() => toggleFavGif(item)}><${Icon} name="star" size=${15} fill=${fav} /></button></div>`;

@@ -51,11 +51,29 @@ function talkToHelper(cmd, args, requests, ms = 20000) {
 // and no heat map at all for rainsounds2
 const HEAT = Array.from({ length: 100 }, (_, i) => `{"startMillis":"${i * 2000}","durationMillis":"2000","intensityScoreNormalized":${i === 0 ? 1 : i === 40 ? 0.9 : i === 39 || i === 41 ? 0.7 : 0.2}}`).join(',');
 const ytPages = http.createServer((req, res) => res.end(req.url.includes('rainsounds2') ? '<html>no heat map</html>' : `<html>{"markersList":[${HEAT}]}</html>`)).listen(0, '127.0.0.1');
+// stand-ins for the translation services: MyMemory, DeepL and LibreTranslate
+const trLog = []; let trMode = '';
+const trFake = http.createServer((req, res) => {
+  let raw = ''; req.on('data', (d) => { raw += d; }); req.on('end', () => {
+    const u = new URL(req.url, 'http://x'); const body = raw ? JSON.parse(raw) : null; trLog.push({ path: u.pathname, q: u.searchParams.get('q'), pair: u.searchParams.get('langpair'), params: [...u.searchParams.keys()], body, auth: req.headers.authorization, headers: Object.keys(req.headers) });
+    const send = (o, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (u.pathname === '/get') {
+      if (trMode === 'quota') return send({ responseData: { translatedText: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY.' }, quotaFinished: true, responseStatus: 429 });
+      if (u.searchParams.get('q').includes('roto')) return send({ responseData: { translatedText: '' }, responseStatus: 500 });
+      const [from, to] = u.searchParams.get('langpair').split('|');
+      return setTimeout(() => send({ responseData: { translatedText: `${to}: ${u.searchParams.get('q')} &#39;ok&#39;`, detectedLanguage: from === 'Autodetect' ? 'nl' : undefined }, quotaFinished: false, responseDetails: '', responseStatus: 200 }), 30);
+    }
+    if (u.pathname === '/v2/translate') return send({ translations: body.text.map((x) => ({ detected_source_language: 'ES', text: `${body.target_lang}: ${x}` })) });
+    if (u.pathname === '/translate') return send({ translatedText: body.q.map((x) => `${body.target}: ${x}`), detectedLanguage: body.q.map(() => ({ language: 'es', confidence: 90 })) });
+    return send({}, 404);
+  });
+}).listen(0, '127.0.0.1');
 let child = null;
 function startServer(extra = {}) {
   child = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], {
     env: { ...process.env, PORT: String(PORT), ORATE_DATA: data, HOST: '127.0.0.1', DISCORD_BOT_TOKEN: '', SMTP_HOST: '', REQUIRE_EMAIL_VERIFICATION: '', DATABASE_URL: '', KLIPY_API_KEY: '',
       MUSIC: '', MUSIC_HELPER: JSON.stringify([process.execPath, HELPER]), FAKE_MUSIC_LOG: HELPER_LOG,
+      TRANSLATE: '', DEEPL_API_KEY: '', LIBRETRANSLATE_URL: '', LIBRETRANSLATE_KEY: '', MYMEMORY_EMAIL: '', MYMEMORY_URL: `http://127.0.0.1:${trFake.address()?.port}`,
       WATCH: '', WATCH_CLIENT, FAKE_WATCH_LOG: WATCH_LOG, GUESS_PAGE_URL: `http://127.0.0.1:${ytPages.address()?.port}/watch?v=`, ...extra },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -381,6 +399,18 @@ async function main() {
   r = await api('PATCH', `/me/playlists/${PL.id}`, G.token, { image: '/uploads/notes.txt' }); ok(r.status === 400, '… and a picture, not any file');
   r = await api('PATCH', `/me/playlists/${PL.id}`, G.token, { image: null }); ok(r.status === 200 && r.body.playlist.image === null, 'back to the songs’ covers');
 
+  console.log('\nMusic that keeps coming');
+  r = await api('GET', '/music/charts/m-chill?limit=60', A3); ok(r.status === 200 && r.body.tracks.length === 50, 'when the next page of a list won’t load, the songs that are there still show', `${r.status} ${r.body.tracks?.length}`);
+  r = await api('GET', '/music/charts/m-chill?offset=50&limit=60', A3); ok(r.status === 502, '… and asking for the page itself says it didn’t load');
+  { const n = helperCalls('search').length; const all = await Promise.all(['together', 'together', 'Together'].map((q) => api('GET', `/music/search?q=${q}`, A3))); ok(all.every((x) => x.status === 200 && x.body.tracks.length === 3) && helperCalls('search').length === n + 1 && helperCalls('artists').filter((x) => x.q.toLowerCase() === 'together').length === 1, 'several people asking for the same thing at once: YouTube Music is asked once'); }
+  r = await api('GET', '/music/search?q=night', A3); ok(r.body.next === r.body.tracks.length, 'a page says where the next one starts');
+  r = await api('GET', '/music/covers?ids=overallhit0,nightdrive1,evilcover01', A3); ok(r.status === 200 && JSON.stringify(Object.keys(r.body.covers)) === '["overallhit0"]' && r.body.covers.overallhit0.startsWith('https://yt3.googleusercontent.com/real'), 'album covers found after a list was sent can be asked for', JSON.stringify(r.body));
+  r = await api('GET', '/music/charts/top', A3); ok(r.body.tracks[0].artwork.startsWith('https://yt3.googleusercontent.com/real'), '… and the list has them from then on');
+  await sleep(4600);   // (the charts are written to a file a few seconds after they change)
+  await stopServer(); startServer({ FAKE_MUSIC_SLOW: '6000' }); await ready();
+  { const t0 = Date.now(); r = await api('GET', '/config'); ok(r.body.music === null && Date.now() - t0 < 5000, 'while the helper is still starting /api/config doesn’t wait for it, and doesn’t say music is off', `${r.body.music} ${Date.now() - t0}ms`); }
+  { const n = helperCalls('category').length; const t0 = Date.now(); r = await api('GET', '/music/charts/top', A3); ok(r.status === 200 && r.body.tracks[0]?.id === 'overallhit0' && Date.now() - t0 < 1000 && helperCalls('category').length === n, 'after a restart the charts are there at once, before the helper is', `${r.status} ${Date.now() - t0}ms`); }
+
   console.log('\nRequest budget');
   await stopServer(); startServer({ MUSIC_API_PER_MIN: '4' }); await ready();
   const before = helperCalls().length;
@@ -402,6 +432,30 @@ async function main() {
   await stopServer(); startServer({ MUSIC: 'off' }); await ready();
   r = await api('GET', '/config'); ok(r.body.music === false, 'MUSIC=off turns the player off');
   r = await api('GET', '/music/search?q=night', A3); ok(r.status === 503 && r.body.code === 'music_not_configured', 'and searching explains it');
+
+  console.log('\nTranslating');
+  await stopServer(); startServer(); await ready();
+  const tr = (body, token = A3) => api('POST', '/translate', token, body);
+  r = await api('GET', '/config'); ok(r.body.translate === 'MyMemory', '/api/config names the service that translates');
+  r = await tr({ to: 'en', texts: ['hola, ¿cómo estás hoy?', 'Het weer is zo mooi vandaag'] });
+  ok(r.status === 200 && r.body.items[0].text === "en: hola, ¿cómo estás hoy? 'ok'" && r.body.items[0].from === 'es' && r.body.items[1].from === 'nl', 'texts come back translated, with the language they were in', JSON.stringify(r.body));
+  ok(trLog.every((x) => x.params.every((p) => p === 'q' || p === 'langpair')) && !trLog.some((x) => x.headers.some((k) => /forwarded|cookie|authorization/.test(k))), 'the service gets the text and nothing about who asked');
+  { const n = trLog.length; r = await tr({ to: 'en', texts: ['hola, ¿cómo estás hoy?'] }, G.token); ok(r.body.items[0].from === 'es' && trLog.length === n, 'the same text again (for somebody else) comes from memory'); }
+  { const n = trLog.length; const all = await Promise.all([tr({ to: 'en', texts: ['buenas noches a todos'] }), tr({ to: 'en', texts: ['buenas noches a todos'] }, G.token)]); ok(all.every((x) => x.body.items[0].text.startsWith('en: buenas')) && trLog.length === n + 1, '… and two people asking at once cause one request'); }
+  { const n = trLog.length; r = await tr({ to: 'en', texts: ['are you coming to the party tonight?', '😂 123'] }); ok(r.body.items[0].text === 'are you coming to the party tonight?' && r.body.items[0].from === 'en' && trLog.length === n, 'text that is in that language already isn’t sent at all'); r = await tr({ to: 'en', texts: ['are you coming to the party tonight?'], force: true }); ok(trLog.length === n + 1 && trLog.at(-1).pair === 'Autodetect|en', '… unless someone asks for that very message'); }
+  { const n = trLog.length; const long = 'Esta es una frase bastante larga para probar. '.repeat(30).trim(); r = await tr({ to: 'fr', texts: [long] }); const sent = trLog.slice(n); ok(r.status === 200 && sent.length > 2 && sent.every((x) => Buffer.byteLength(x.q) <= 500) && sent.map((x) => x.q).join(' ') === long, 'long messages go in pieces, none of the text is lost', `${sent.length}`); }
+  r = await tr({ to: 'en', texts: ['esto está roto', 'mañana hace buen tiempo'] }); ok(r.status === 200 && r.body.items[0] === null && r.body.items[1].text.startsWith('en: mañana') && !!r.body.error, 'one that fails doesn’t take the others with it');
+  r = await tr({ to: 'en', texts: [] }); const tr2 = await tr({ to: '../x', texts: ['hola'] }); const tr3 = await tr({ to: 'en', texts: Array(51).fill('hola') }); const tr4 = await tr({ to: 'en', texts: ['x'.repeat(4001)] }); ok([r, tr2, tr3, tr4].every((x) => x.status === 400), 'nonsense is refused');
+  r = await api('POST', '/translate', null, { to: 'en', texts: ['hola'] }); ok(r.status === 401, 'only for people who are signed in');
+  trMode = 'quota'; r = await tr({ to: 'en', texts: ['quiero ir a la playa'] }); ok(r.status === 503 && r.body.code === 'translate_quota', 'when the day’s free share is used up it says so');
+  { const n = trLog.length; r = await tr({ to: 'en', texts: ['quiero ir al cine'] }); ok(r.status === 503 && trLog.length === n, '… and doesn’t keep asking'); r = await tr({ to: 'en', texts: ['hola, ¿cómo estás hoy?'] }); ok(r.status === 200, '… while what was translated before still works'); } trMode = '';
+  const trUrl = `http://127.0.0.1:${trFake.address().port}`;
+  await stopServer(); startServer({ DEEPL_API_KEY: 'test:fx', DEEPL_API_URL: trUrl }); await ready();
+  r = await tr({ to: 'pt', texts: ['hola a todos', 'gracias'] }); ok(r.status === 200 && r.body.items[1].text === 'PT-BR: gracias' && r.body.items[0].from === 'es' && trLog.at(-1).auth === 'DeepL-Auth-Key test:fx', 'with DEEPL_API_KEY, DeepL translates');
+  await stopServer(); startServer({ LIBRETRANSLATE_URL: `${trUrl}/` }); await ready();
+  r = await tr({ to: 'de', texts: ['hola a todos', 'gracias'] }); ok(r.status === 200 && r.body.items[0].text === 'de: hola a todos' && trLog.at(-1).path === '/translate', 'with LIBRETRANSLATE_URL, your own LibreTranslate does');
+  await stopServer(); startServer({ TRANSLATE: 'off' }); await ready();
+  r = await api('GET', '/config'); const trOff = await tr({ to: 'en', texts: ['hola'] }); ok(r.body.translate === null && trOff.status === 503 && trOff.body.code === 'translate_off', 'TRANSLATE=off turns it off');
 
   console.log('\nWatch (videos, found with YouTube.js)');
   await stopServer(); startServer({}); await ready();   // (the YouTube.js stand-in, server/selftest-watch-client.mjs, is what answers)

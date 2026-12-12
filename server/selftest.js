@@ -144,7 +144,11 @@ async function main() {
   // Lite mode's smaller pictures, and the page asking for every start-up module at once
   r = await api('POST', '/upload', A, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'), { 'x-filename': 'dot.png', 'content-type': 'image/png' });
   const small = await fetch(`${base}/thumbs/96/${r.body.url.slice('/uploads/'.length)}`);
-  ok(small.status === 200 && small.headers.get('content-type') === 'image/webp', 'an uploaded picture has a small copy for Lite mode');
+  ok(small.status === 200 && small.headers.get('content-type') === 'image/png', 'a picture that is tiny already is sent as it is');
+  { const big = await sharp({ create: { width: 1600, height: 800, channels: 3, noise: { type: 'gaussian', mean: 120, sigma: 40 }, background: '#000' } }).png().toBuffer();
+    const bigUp = await api('POST', '/upload', A, big, { 'x-filename': 'big.png', 'content-type': 'image/png' }); const name = bigUp.body.url.slice('/uploads/'.length);
+    const all = await Promise.all([96, 96, 96, 256, 480, 960, 960].map(async (w) => { const res = await fetch(`${base}/thumbs/${w}/${name}`); const buf = Buffer.from(await res.arrayBuffer()); return { w, res, size: buf.length, meta: await sharp(buf).metadata().catch(() => ({})) }; }));
+    ok(all.every((x) => x.res.status === 200 && x.res.headers.get('content-type') === 'image/webp' && x.meta.width === x.w && x.meta.height === x.w / 2 && x.size < big.length), 'an uploaded picture has small copies, whole ones also when several people ask at the same moment', JSON.stringify(all.map((x) => [x.w, x.res.status, x.meta.width, x.size]))); }
   ok((await fetch(`${base}/thumbs/97/${r.body.url.slice('/uploads/'.length)}`)).status === 404 && (await fetch(`${base}/thumbs/96/..%2Fdb.json`)).status === 404, '… only at the set sizes, and only for uploads');
   r = await api('POST', '/upload', A, Buffer.from('R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==', 'base64'), { 'x-filename': 'blink.gif', 'content-type': 'image/gif' });   // two frames, red then blue
   const smallGif = Buffer.from(await (await fetch(`${base}/thumbs/96/${r.body.url.slice('/uploads/'.length)}`)).arrayBuffer());

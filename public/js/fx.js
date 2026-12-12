@@ -77,7 +77,7 @@ export const fx = {
 
 /* ------------------------------------------------------------------ delegated interaction effects */
 const RIPPLE_SEL = '.btn, .icon-btn, .comp-btn, .rail-btn, .nav-item, .fr-btn, .ftab, .preset-chip, .choice, .tpl, .type-opt, .segmented button, .sb-search, .mode-card, .lang-card, .wp-tile, .picker-tabs button, .um-item, .dd-btn';
-const PARTICLE_SEL = '.btn, .toggle, .reaction, .emoji-cell, .rail-btn, .grad-swatch, .panel-swatch, .preset-chip, .fr-btn, .segmented button, .mode-card, .lang-card, .wp-tile, .choice, .tpl, .gif-tile';
+const PARTICLE_SEL = '.btn, .toggle, .reaction, .emoji-cell, .grad-swatch, .panel-swatch, .preset-chip, .fr-btn, .segmented button, .mode-card, .lang-card, .wp-tile, .choice, .tpl, .gif-tile';
 
 function ripple(el, e) {
   if (state.settings.fx?.ripples === false || reducedMotion(state) || perfOf(state).bursts || el.disabled) return;
@@ -103,7 +103,6 @@ export function initFx() {
     if (el.classList.contains('reaction')) { if (!el.classList.contains('mine') && !el.classList.contains('add')) fx.emoji(el.querySelector('.r-emoji')?.textContent || '✨', cx, cy); return; }
     if (el.classList.contains('emoji-cell')) { fx.emoji(el.textContent, cx, cy); return; }
     if (el.classList.contains('grad-swatch') || el.classList.contains('panel-swatch')) { fx.sparkle(cx, cy, { colors: [getComputedStyle(el).backgroundColor, '#fff'] }); return; }
-    if (el.classList.contains('rail-btn')) { fx.pop(cx, cy); return; }
     if (el.classList.contains('btn-primary')) { emit(x, y, { count: 16, speed: 5.2, shapes: ['star', 'circle', 'spark'], life: 700, ring: Math.min(40, r.height) }); return; }
     if (el.classList.contains('fr-btn') && el.classList.contains('ok')) { fx.confetti(cx, cy, 26); return; }
     if (el.classList.contains('btn-danger')) { emit(x, y, { count: 12, speed: 4, colors: ['#f04d6a', '#ff9db0', '#fff'], shapes: ['spark', 'circle'] }); return; }

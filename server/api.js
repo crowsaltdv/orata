@@ -27,10 +27,12 @@ import { closeConns, storeUpload, restoreUpload, BUILD } from './core.js';
 import { createSession, findSession, touchSession, endSession, endUserSessions, listSessions } from './sessions.js';
 import { mountMusic, musicReady, musicProblem, playlistCard, songCard } from './music.js';
 import { mountWatch, watchEnabled } from './watch.js';
+import { mountTranslate, translator } from './translate.js';
 import { isStage, isVoiceLike, revalidateStage } from './stage.js';
 import { mountBadges } from './badges.js';
 import { mountThemes, dropUserThemes } from './themes.js';
 import { mirrorDesktop, desktopInfo } from './desktop.js';
+import { warmUpload } from './media.js';
 import { mountOrbit, addOrbit, reactionRole } from './orbit.js';
 
 const h = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -202,6 +204,7 @@ export function createApi() {
     users: Object.keys(db.users).length, botId: db.botId,
     emailVerification: verificationMode(),   // { enabled, required, smtp }
     music: await musicReady(), musicWhy: musicProblem(),   // musicWhy: what the server still needs (Python, ytmusicapi), shown on the Music page
+    translate: translator(),   // the service that translates messages ("MyMemory", "DeepL", "LibreTranslate"), null when it is off
     watch: watchEnabled(),   // the Watch page (videos from YouTube): false when WATCH=off, which also hides its buttons
     desktop: desktopInfo(),   // the desktop app's installer, when this server has one to hand out: { version, size, url }
   })));
@@ -400,6 +403,7 @@ export function createApi() {
 
   mountMusic(r, { h, limit, getChannel });
   mountWatch(r, { h, limit });
+  mountTranslate(r, { h, limit });
   mountBadges(r, { h });
   mountThemes(r, { h, limit, fetchImage: safeFetch });
   mountOrbit(r, { h, limit, getServer, getChannel, pushServerUpdate, guardText, automod, kickMember, banMember, timeoutMember });
@@ -1614,6 +1618,7 @@ export function createApi() {
       console.error('[orata] could not store an upload:', e.message); throw new ApiError(503, 'Could not save the file right now. Try again in a moment.', 'storage_error');
     }
     res.json({ id, url: `/uploads/${file}`, name: rawName, size: req.body.length, type });
+    if (type.startsWith('image/')) warmUpload(file);   // its light copies, ready before anyone looks at it
   }));
 
   /* --------------------------- GIFs & stickers (KLIPY) --------------------------- */
@@ -1625,7 +1630,7 @@ export function createApi() {
     const prevMain = pickUrl(small, 'webp', 'gif', 'png', 'jpg') || bigMain;
     return {
       id: String(it.id), title: it.title || '', w: bigMain.width || 220, h: bigMain.height || 220,
-      preview: { url: prevMain.url, w: prevMain.width || 120, h: prevMain.height || 120, mp4: small?.mp4?.url || null, webp: small?.webp?.url || null, gif: small?.gif?.url || null },
+      preview: { url: prevMain.url, w: prevMain.width || 120, h: prevMain.height || 120, mp4: small?.mp4?.url || null, webp: small?.webp?.url || null, gif: small?.gif?.url || null, jpg: small?.jpg?.url || null },
       full: { url: kind === 'stickers' ? (big?.webp?.url || big?.png?.url || big?.gif?.url) : (big?.mp4?.url || big?.gif?.url || big?.webp?.url), gif: big?.gif?.url, webp: big?.webp?.url, mp4: big?.mp4?.url, webm: big?.webm?.url, jpg: big?.jpg?.url, png: big?.png?.url, poster: big?.jpg?.url },
     };
   };
@@ -1640,7 +1645,7 @@ export function createApi() {
     if (mode === 'search') qs.set('q', q);
     const url = `https://api.klipy.com/api/v1/${key}/${kind}/${mode}${mode === 'categories' ? '' : '?' + qs}`;
     const ck = url; const hit = gifCache.get(ck);
-    if (hit && hit.t > Date.now() - 60_000) return res.json(hit.v);
+    if (hit && hit.t > Date.now() - 300_000) return res.json(hit.v);
     const resp = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { accept: 'application/json' } }).catch(() => null);
     if (!resp || !resp.ok) throw new ApiError(502, 'The GIF service is unavailable right now', 'gif_upstream');
     const j = await resp.json();

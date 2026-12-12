@@ -49,7 +49,7 @@ MODALS['poll-voters'] = function PollVoters({ id, channelId, messageId }) {
 const timeLeft = (ms) => { const m = Math.max(0, Math.round(ms / 60000)); if (m < 1) return t('less than a minute'); if (m < 60) return `${m} ${t('min')}`; const h = Math.round(m / 60); return h < 48 ? `${h} ${h === 1 ? t('hour') : t('hours')}` : `${Math.round(h / 24)} ${t('days')}`; };
 
 /** The poll inside a message: vote by clicking, see the results as bars, close it early if it's yours (or you moderate). */
-export function PollView({ m, ch }) {
+export function PollView({ m, ch, txt = (s) => s }) {   // txt: the translated text of a question or answer (translate.js)
   const p = m.poll; const me = state.me.id;
   const [now, setNow] = useState(Date.now()); const users = useSel((s) => s.users);
   useEffect(() => { if (p.closed || !p.expiresAt) return undefined; const id = setInterval(() => setNow(Date.now()), 20000); return () => clearInterval(id); }, [p.closed, p.expiresAt]);
@@ -60,7 +60,7 @@ export function PollView({ m, ch }) {
   const pick = (id) => { if (closed) return; vote(p.multi ? (mine.includes(id) ? mine.filter((x) => x !== id) : [...mine, id]) : (mine[0] === id ? [] : [id])); };
   const canClose = !closed && (m.authorId === me || (ch.serverId && hasChannelPerm(ch, 'MANAGE_MESSAGES')));
   return html`<div class=${cx('poll', closed && 'closed')}>
-    <div class="poll-q">${p.question}</div>
+    <div class="poll-q">${txt(p.question)}</div>
     <div class="poll-hint">${closed ? t('Final results') : p.multi ? t('Select one or more answers') : t('Select one answer')}</div>
     <div class="poll-answers">${p.answers.map((a) => {
       const n = a.voters.length; const pct = p.total ? Math.round((n / p.total) * 100) : 0; const on = mine.includes(a.id);
@@ -68,7 +68,7 @@ export function PollView({ m, ch }) {
       return html`<button type="button" key=${a.id} class=${cx('poll-ans', on && 'mine', closed && n && n === top && 'win')} disabled=${closed} onClick=${() => pick(a.id)} title=${n ? names : ''}>
         <span class="pa-bar" style=${{ width: `${pct}%` }}></span>
         <span class="pa-check">${on ? html`<${Icon} name="check" size=${13} sw=${3.5} />` : null}</span>
-        <span class="pa-text">${a.text}</span><span class="pa-num">${n}${p.total ? ` · ${pct}%` : ''}</span></button>`;
+        <span class="pa-text">${txt(a.text)}</span><span class="pa-num">${n}${p.total ? ` · ${pct}%` : ''}</span></button>`;
     })}</div>
     <div class="poll-foot"><button type="button" class="poll-count" data-tip=${t('See who voted')} onClick=${() => openModal('poll-voters', { channelId: ch.id, messageId: m.id })}>${p.total} ${p.total === 1 ? t('vote') : t('votes')}</button><span>·</span><span>${closed ? t('Poll closed') : p.expiresAt ? `${t('Ends in')} ${timeLeft(p.expiresAt - now)}` : ''}</span>
       ${canClose ? html`<button type="button" class="link-btn" onClick=${() => act(api.post(`/channels/${ch.id}/messages/${m.id}/poll/close`))}>${t('End poll')}</button>` : null}</div>

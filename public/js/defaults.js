@@ -34,7 +34,7 @@ export const PANEL_PRESETS = [
   ['#1f1a14', 'Mocha'], ['#ffffff', 'Snow'], ['#f3ecff', 'Lavender'], ['#e8f4ff', 'Sky'], ['#fff1f2', 'Blush'],
 ];
 
-export const SETTINGS_VERSION = 6;
+export const SETTINGS_VERSION = 7;
 export const DEFAULT_SETTINGS = {
   v: SETTINGS_VERSION,
   theme: {
@@ -46,7 +46,7 @@ export const DEFAULT_SETTINGS = {
     type: 'photo', mesh: 'sunset', image: null, photo: 'photo-3', color: '#0b0a14', gradient: { c1: '#1e1b4b', c2: '#7c3aed', angle: 135 },
     blur: 0, dim: 0.22, brightness: 1, saturate: 1.1, posX: 50, posY: 50, zoom: 1, parallax: true, library: [],
   },
-  rain: { enabled: true, preset: 'rain', amount: 0.7, size: 0.88, speed: 1, refraction: 1, mist: 3, trails: 1, droplets: 50, lightning: 0, fps: 60 },
+  rain: { enabled: false, preset: 'rain', amount: 0.7, size: 0.88, speed: 1, refraction: 1, mist: 3, trails: 1, droplets: 50, lightning: 0, fps: 60 },
   glass: { style: 'off', intensity: 1, rail: true, nav: true, toolbar: true, buttons: true, composer: true, panels: true },
   fx: { particles: true, ripples: true, amount: 1 },
   cursor: structuredClone(DEFAULT_CURSOR),   // a custom cursor (cursor-data.js, Settings → Theme): off = the normal one. Not part of a site theme: cursors are their own kind of theme
@@ -56,6 +56,7 @@ export const DEFAULT_SETTINGS = {
   chat: { compact: true, hour24: false, linkPreviews: true, inlineMedia: true, jumbo: true, showAvatars: true, spacing: 16, gifAutoplay: true, spoilerOnHover: false },
   notif: { desktop: true, sounds: true, volume: 0.5, mentionsOnly: false, flash: true },
   lang: 'en',
+  translate: { auto: false, to: 'site' },   // Settings → Translate: whether messages are translated by themselves, and into which language ('site' = the one above)
   privacy: { dmFromServers: true, friendRequests: true, showActivity: true },
   access: { highContrast: false, underlineLinks: false, saturation: 1, tooltips: true },
   favGifs: [], mutedServers: {}, mutedChannels: {}, serverOrder: [], serverFolders: [], collapsed: {}, lastChannel: {}, skinTone: 0,
@@ -72,6 +73,8 @@ export const DEFAULT_LOCAL = {
   perf: { ...DEFAULT_PERF },   // Settings → Performance: what to switch off on THIS device to save battery (perf-data.js); never part of a theme or synced
 };
 
+/** Rain as it was when it came switched on for everybody (until v7). */
+const OLD_RAIN = { enabled: true, preset: 'rain', amount: 0.7, size: 0.88, speed: 1, refraction: 1, mist: 3, trails: 1, droplets: 50, lightning: 0 };
 /** Upgrades settings saved by older versions (new defaults for blur/panels, the rewritten rain, removed quests). */
 export function migrateSettings(saved) {
   if (!saved || typeof saved !== 'object' || (saved.v || 0) >= SETTINGS_VERSION) return saved;
@@ -85,6 +88,7 @@ export function migrateSettings(saved) {
   if ((s.v || 0) < 4) { delete s.rain; delete s.quests; delete s.shopEquipped; }   // v3/v4: rain is now the original Codrops effect with new options (lighter default mist)
   if ((s.v || 0) < 5) { delete s.quests; delete s.shopEquipped; if (s.glass) s.glass.style = 'off'; }   // v5: glass is opt-in (off by default) and now covers the whole UI
   if ((s.v || 0) < 6) { if (s.glass) { if (s.glass.style === 'frosted') s.glass.style = 'liquid'; delete s.glass.last; } }   // v6: liquid glass is pure CSS — the WebGL "frosted" style is gone
+  if ((s.v || 0) < 7 && s.rain && Object.entries(OLD_RAIN).every(([k, v]) => s.rain[k] === undefined || s.rain[k] === v)) s.rain = { ...s.rain, enabled: false };   // v7: rain is off unless you switch it on; rain somebody set up their own way stays
   s.v = SETTINGS_VERSION;
   return s;
 }
